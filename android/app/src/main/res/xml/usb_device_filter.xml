@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    USB Second Screen - USB 过滤器 (AOA VID/PID)
+
+    匹配规则见 Android 文档 "USB Host / Device Filter":
+      - <usb-device>    用于 android.hardware.usb.action.USB_DEVICE_ATTACHED 匹配
+      - <usb-accessory> 用于 android.hardware.usb.action.USB_ACCESSORY_ATTACHED 匹配
+    vendor-id / product-id 必须写十进制 (解析器按十进制读取)。
+
+    对应 protocol/uss_protocol.h:
+        AOA_VID = 0x18D1 = 6353
+        AOA_PID_ACCESSORY       = 0x2D00 = 11520
+        AOA_PID_ACCESSORY_ADB   = 0x2D01 = 11521   (开发期使用)
+        AOA_PID_AUDIO           = 0x2D02 = 11522
+        AOA_PID_AUDIO_ADB       = 0x2D03 = 11523
+        AOA_PID_ACCESSORY_AUDIO = 0x2D04 = 11524
+        AOA_PID_ALL             = 0x2D05 = 11525
+
+    <usb-accessory> 的 manufacturer/model/version 与 Windows 端 AOA 握手
+    身份字符串保持一致 (windows/transport/aoa_host.h: AoaAccessoryInfo 默认值)。
+-->
+<resources>
+    <!-- Google AOA VID + 全部 AOA PID -->
+    <usb-device vendor-id="6353" product-id="11520" />
+    <usb-device vendor-id="6353" product-id="11521" />
+    <usb-device vendor-id="6353" product-id="11522" />
+    <usb-device vendor-id="6353" product-id="11523" />
+    <usb-device vendor-id="6353" product-id="11524" />
+    <usb-device vendor-id="6353" product-id="11525" />
+
+    <!-- AOA 配件模式身份 (Windows 端 Send String 下发) -->
+    <usb-accessory manufacturer="DeepSeek Harness" model="USB Second Screen" version="1.0.0" />
+</resources>

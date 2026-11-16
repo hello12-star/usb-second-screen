@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    USB Second Screen - AndroidManifest
+
+    应用角色: ADB 隧道接收端 —— 平板通过 127.0.0.1:27183 / 27184 接收 Windows 推流
+    (Windows 侧执行 adb reverse 把平板端口反向映射到 PC, 全程只走 USB 数据线),
+    MediaCodec 硬解后经 SurfaceView 显示, 触摸事件回传。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        网络权限: 必需, 即使目标只是 127.0.0.1 回环地址。
+        Android 在 socket() 创建阶段就校验 INTERNET 权限 (内核对 AF_INET/AF_INET6
+        的 UID 白名单, GID 3003 AID_INET), 与目标地址无关; 缺少该权限时
+        所有出站网络访问 (含回环) 都会失败, 抛出
+        SocketException: socket failed: EACCES (Permission denied)。
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- 前台服务 (Android 9+) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!--
+        前台服务类型 dataSync 的专用权限 (Android 14+)。
+
+        为什么用 dataSync 而不是 connectedDevice:
+          Android 14 对 connectedDevice 类型有额外校验 —— 除了
+          FOREGROUND_SERVICE_CONNECTED_DEVICE, 还**必须**至少具备以下之一:
+            BLUETOOTH_ADVERTISE / BLUETOOTH_CONNECT / BLUETOOTH_SCAN /
+            CHANGE_NETWORK_STATE / CHANGE_WIFI_STATE / CHANGE_WIFI_MULTICAST_STATE /
+            NFC / TRANSMIT_IR / UWB_RANGING / RANGING / USB Device / USB Accessory
+          否则 startForeground() 抛 SecurityException, 进程被系统杀死 (实测闪退)。
+
+          本项目改走 ADB 隧道后不再申请 USB 权限, 上述任一条件都满足不了,
+          故改用 dataSync —— 它只要求 FOREGROUND_SERVICE_DATA_SYNC 单一权限,
+          语义也贴合“通过 USB 隧道持续传输音视频数据”。
+          另需 targetSdk=34 起, dataSync 前台服务有 6 小时/24 小时累计运行上限;
+          对自用副屏场景足够 (超时后重新打开 App 即可恢复)。
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 投屏期间保持 CPU 唤醒 (PARTIAL_WAKE_LOCK) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 前台服务通知 (Android 13+ 运行时权限) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:supportsRtl="true">
+
+        <!-- 主 Activity: singleTask + fullSensor 横竖屏,
+             configChanges 保证旋转时 Surface 不销毁重建。
+             传输改为 ADB 隧道后不再声明 USB_ACCESSORY_ATTACHED / USB_DEVICE_ATTACHED
+             的 intent-filter 与 usb_device_filter.xml 元数据 (该资源文件保留备用)。 -->
+        <activity
+            android:name="com.usbsecondscreen.MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="fullSensor">
+
+            <!-- 启动入口 -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 前台服务: ADB 隧道连接管理 + 解码线程 + 输入线程
+             类型用 dataSync (见上方权限注释): 避免 connectedDevice 在
+             Android 14+ 上要求额外 USB/蓝牙权限导致的 SecurityException 闪退。 -->
+        <service
+            android:name="com.usbsecondscreen.service.ScreenService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+    </application>
+</manifest>

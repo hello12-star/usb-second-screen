@@ -1,0 +1,622 @@
+package com.usbsecondscreen.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Binder
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
+import com.usbsecondscreen.R
+import com.usbsecondscreen.decoder.VideoDecoder
+import com.usbsecondscreen.display.VideoSurfaceView
+import com.usbsecondscreen.input.TouchCollector
+import com.usbsecondscreen.usb.AdbConnection
+import com.usbsecondscreen.usb.CtrlMsgType
+import com.usbsecondscreen.usb.HandshakeRequest
+import com.usbsecondscreen.usb.HandshakeResponse
+import com.usbsecondscreen.usb.Heartbeat
+import com.usbsecondscreen.usb.OrientationChange
+import com.usbsecondscreen.usb.ProtocolCodec
+import com.usbsecondscreen.usb.VideoCodec
+
+/**
+ * USB Second Screen - 前台服务 (foregroundServiceType=connectedDevice)。
+ *
+ * 职责:
+ *  1. 常驻通知: 暂停 / 恢复 / 断开三个动作按钮;
+ *  2. 连接管理: ADB 隧道 TCP 连接 (AdbConnection, 连接 127.0.0.1:27183 / 27184);
+ *  3. 解码线程: VideoDecoder 内部线程 "uss-decode" (MediaCodec 硬解 → Surface 渲染);
+ *  4. 输入线程: TouchCollector 独立发送线程 "uss-input" (触摸回传不阻塞 UI);
+ *  5. FLAG_KEEP_SCREEN_ON: 投屏期间保持屏幕常亮 (WakeLock + 窗口标志双保险);
+ *  6. 协议会话: 握手响应 / 心跳 / 旋转通知 / 请求关键帧。
+ *
+ * 传输架构 (Windows 监听 + adb reverse 自平板回环转发, 全程只走 USB 线):
+ *  Windows 127.0.0.1:27183 (视频) / 27184 (控制) ← adb reverse ← 平板 127.0.0.1:27183 / 27184
+ *
+ * 数据流:
+ *  Windows → adb reverse → AdbConnection 视频读线程 → onVideoFrame → VideoDecoder "uss-decode" → SurfaceView
+ *  MotionEvent → TouchCollector "uss-input" → AdbConnection 控制写线程 → adb reverse → Windows
+ */
+class ScreenService : Service() {
+
+    /** 服务状态 (供 MainActivity 展示连接状态) */
+    enum class State { IDLE, CONNECTING, CONNECTED, STREAMING, PAUSED, DISCONNECTED }
+
+    /** 状态变化回调 (主线程) */
+    interface StateListener {
+        fun onStateChanged(state: State, message: String)
+    }
+
+    /** 服务绑定器: MainActivity 通过它传递 SurfaceView / 触摸事件 */
+    inner class LocalBinder : Binder() {
+        val service: ScreenService get() = this@ScreenService
+    }
+
+    private val binder = LocalBinder()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private lateinit var adb: AdbConnection
+    private lateinit var decoder: VideoDecoder
+    private lateinit var touchCollector: TouchCollector
+
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    /** 连接线程: AdbConnection.connect() 会阻塞至多数秒, 不能占用主线程 */
+    private var connectThread: Thread? = null
+
+    /** 状态回调 (MainActivity 注册/注销) */
+    var stateListener: StateListener? = null
+
+    /** 当前状态 */
+    @Volatile
+    var state: State = State.IDLE
+        private set
+
+    /** 暂停标志: 通知"暂停"后丢弃视频帧, 保留连接 */
+    @Volatile
+    private var paused = false
+
+    /** 当前渲染目标 */
+    @Volatile
+    private var surface: Surface? = null
+
+    /**
+     * 当前绑定 Surface 的 System.identityHashCode (0=未绑定)。
+     * holder.surface 每次返回同一个 Java 对象, 单靠引用比较无法发现
+     * 销毁重建; 结合销毁事件归零, 强制下次重绑新 producer。
+     */
+    @Volatile
+    private var surfaceIdentity = 0
+
+    /**
+     * 解码器生命周期锁: 串行化 I/O 线程 (握手/视频配置) 与主线程 (Surface 回调)
+     * 对 decoder.stop()/start() 及 surface 字段的并发访问 (可重入)。
+     */
+    private val decoderLock = Object()
+
+    /** 当前显示视图 (用于获取宽高/旋转) */
+    private var displayView: VideoSurfaceView? = null
+
+    /** Windows 下发的视频配置 (CONFIG_VIDEO / HANDSHAKE_REQUEST) */
+    @Volatile
+    private var videoWidth = 0
+    private var currentRotation = 0  // 平板物理方向, 用于解码输出旋转
+
+    @Volatile
+    private var videoHeight = 0
+
+    @Volatile
+    private var videoCodec: Int = VideoCodec.H265.code
+
+    // ==================== 生命周期 ====================
+
+    override fun onCreate() {
+        super.onCreate()
+
+        // 视频解码器: 内部解码线程 "uss-decode" (MediaCodec 硬解)
+        decoder = VideoDecoder(decoderListener)
+        // ADB 隧道连接: 视频读线程 "uss-adb-video-read"、
+        // 控制读线程 "uss-adb-cmd-read"、控制写线程 "uss-adb-cmd-write"
+        // (分别连接 127.0.0.1:27183 与 127.0.0.1:27184)
+        adb = AdbConnection(adbListener)
+        // 触摸采集: 独立发送线程 "uss-input" (输入线程)
+        touchCollector = TouchCollector { frame -> adb.sendFrame(frame) }
+
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 前台服务 (connectedDevice 类型): Android 14+ 要求声明 foregroundServiceType
+        startForegroundCompat()
+
+        when (intent?.action) {
+            ACTION_CONNECT -> connect()
+            ACTION_PAUSE -> setPaused(true)
+            ACTION_RESUME -> setPaused(false)
+            ACTION_DISCONNECT -> {
+                // 通知 Windows 后断开并停止服务
+                adb.sendFrame(ProtocolCodec.encodeDisconnect())
+                adb.close()
+                stopSelf()
+            }
+        }
+        // 常驻服务: 被杀后重建 (重连由"启动副屏"按钮或 Activity 重新触发)
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onDestroy() {
+        // 释放全部资源: 解码器 / ADB 连接 / 输入线程 / 唤醒锁
+        mainHandler.removeCallbacksAndMessages(null)
+        touchCollector.shutdown()
+        synchronized(decoderLock) { decoder.stop() }
+        adb.sendFrame(ProtocolCodec.encodeDisconnect())
+        adb.close()
+        connectThread?.interrupt()
+        connectThread = null
+        wakeLock?.let { if (it.isHeld) it.release() }
+        stopForegroundCompat()
+        super.onDestroy()
+    }
+
+    // ==================== 供 MainActivity 调用 ====================
+
+    /**
+     * 绑定显示层: Surface 创建/销毁/旋转事件 → 解码器与协议层。
+     * 同时应用 FLAG_KEEP_SCREEN_ON (投屏期间屏幕常亮)。
+     */
+    fun attachDisplay(view: VideoSurfaceView) {
+        displayView = view
+        // View.keepScreenOn = true: 视图可见期间窗口自动持有 FLAG_KEEP_SCREEN_ON
+        view.keepScreenOn = true
+        view.holder.setKeepScreenOn(true)
+        // 窗口级 FLAG_KEEP_SCREEN_ON 双保险 (见 keepScreenOn 辅助函数)
+        view.post {
+            (view.context as? android.app.Activity)?.window?.let { keepScreenOn(it, true) }
+        }
+        view.listener = displayListener
+    }
+
+    /** 解绑显示层 (Activity 销毁前调用) */
+    fun detachDisplay() {
+        displayView?.listener = null
+        displayView = null
+        synchronized(decoderLock) {
+            surface = null
+            surfaceIdentity = 0
+            decoder.stop()
+        }
+    }
+
+    /** 转发触摸事件到输入线程 (TouchCollector)。返回 true 表示已消费 */
+    fun dispatchTouch(view: View, event: android.view.MotionEvent): Boolean =
+        touchCollector.onTouchEvent(view, event)
+
+    /**
+     * 建立 ADB 隧道连接 (127.0.0.1:27183 / 27184)。
+     *
+     * 连接动作放在独立线程 "uss-adb-connect" 执行: Socket.connect 带超时后仍可能
+     * 阻塞数秒, 直接在主线程调用会触发 ANR。
+     * 连接失败 (PC 端未启动 / adb reverse 未执行 / 缺少 INTERNET 权限) 时,
+     * 状态回调给出"请确认电脑端已启动且 USB 已连接"的提示;
+     * 运行期意外断线则由 AdbConnection 自行重连 (间隔 1s, 最多 10 次)。
+     */
+    fun connect() {
+        if (adb.isConnected()) return
+        val running = connectThread
+        if (running != null && running.isAlive) return
+        postState(State.CONNECTING, getString(R.string.status_connecting))
+        connectThread = Thread({
+            // 首次连接失败不回调 onDisconnected, 直接给用户可读提示
+            if (!adb.connect()) {
+                postState(State.DISCONNECTED, getString(R.string.status_connect_failed))
+            }
+        }, "uss-adb-connect").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    // ==================== ADB 连接回调 (I/O 线程) ====================
+
+    private val adbListener = object : AdbConnection.Listener {
+        override fun onConnected() {
+            acquireWakeLock()
+            postState(State.CONNECTED, getString(R.string.status_connected))
+            startHeartbeat()
+            // 断线重连成功后解码器可能已被停掉: 重新拉起并请求关键帧
+            maybeStartDecoder()
+        }
+
+        override fun onDisconnected(reason: String) {
+            stopHeartbeat()
+            synchronized(decoderLock) { decoder.stop() }
+            releaseWakeLock()
+            postState(State.DISCONNECTED, getString(R.string.status_disconnected))
+        }
+
+        override fun onVideoFrame(pts: Long, flags: Int, data: ByteArray) {
+            // 暂停时丢帧, 保持连接 (恢复后会请求关键帧)
+            if (paused) return
+            // FrameFlag.END_OF_STREAM 等标志由 VideoDecoder 映射为 MediaCodec 输入标志
+            decoder.feedFrame(pts, flags, data)
+            if (state == State.CONNECTED) {
+                postState(State.STREAMING, getString(R.string.status_streaming))
+            }
+        }
+
+        override fun onControlMessage(type: Int, payload: ByteArray) {
+            when (type) {
+                CtrlMsgType.HANDSHAKE_REQUEST.code -> handleHandshake(payload)
+                CtrlMsgType.CONFIG_VIDEO.code -> handleVideoConfig(payload)
+                CtrlMsgType.HEARTBEAT.code -> handleHeartbeat(payload)
+                CtrlMsgType.DISCONNECT.code -> {
+                    adb.close()
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    // ==================== 协议处理 ====================
+
+    /** 握手: 回复 HANDSHAKE_RESPONSE (屏幕参数 / 编解码能力) */
+    private fun handleHandshake(payload: ByteArray) {
+        val request: HandshakeRequest = ProtocolCodec.decodeHandshakeRequest(payload) ?: return
+        // 记录 Windows 期望的视频参数 (decoderLock 保证与解码器启停一致)
+        synchronized(decoderLock) {
+            videoWidth = request.screenWidth
+            videoHeight = request.screenHeight
+            videoCodec = request.codec
+        }
+
+        val dm = resources.displayMetrics
+        val response = HandshakeResponse(
+            protoMajor = ProtocolCodec.PROTOCOL_VERSION_MAJOR,
+            protoMinor = ProtocolCodec.PROTOCOL_VERSION_MINOR,
+            status = 0, // 0 = OK
+            screenWidth = dm.widthPixels,
+            screenHeight = dm.heightPixels,
+            density = dm.density,
+            supportsH265 = if (VideoDecoder.isDecoderSupported(VideoDecoder.MIMETYPE_HEVC)) 1 else 0,
+            supportsAV1 = if (VideoDecoder.isDecoderSupported(MIME_AV1)) 1 else 0,
+        )
+        adb.sendFrame(ProtocolCodec.encodeHandshakeResponse(response))
+        maybeStartDecoder()
+    }
+
+    /** Windows 下发视频配置: 更新参数, 必要时重建解码器 */
+    private fun handleVideoConfig(payload: ByteArray) {
+        val config = ProtocolCodec.decodeVideoConfig(payload) ?: return
+        // 让显示层按视频真实宽高比 letterbox, 任何屏向下都不拉伸
+        if (config.width > 0 && config.height > 0) {
+            val aspect = config.width.toFloat() / config.height.toFloat()
+            mainHandler.post { displayView?.setContentAspect(aspect) }
+        }
+        // "改参数 → stop → start" 在 decoderLock 内原子执行,
+        // 避免与主线程 Surface 回调交叉造成重绑错乱 (I/O 线程 vs 主线程竞态)
+        synchronized(decoderLock) {
+            videoWidth = config.width
+            videoHeight = config.height
+            videoCodec = config.codec
+            if (decoder.isRunning()) {
+                // 分辨率/编码可能变化: 重建解码器并请求关键帧
+                decoder.stop()
+                adb.sendFrame(ProtocolCodec.encodeRequestIdr())
+            }
+            maybeStartDecoder()
+        }
+    }
+
+    /** 心跳回包 (direction = 1: Android → PC) */
+    private fun handleHeartbeat(payload: ByteArray) {
+        ProtocolCodec.decodeHeartbeat(payload) ?: return
+        adb.sendFrame(
+            ProtocolCodec.encodeHeartbeat(
+                Heartbeat(timestamp = System.currentTimeMillis(), direction = 1)
+            )
+        )
+    }
+
+    /** 旋转通知: ORIENTATION_CHANGE (0/90/180/270) */
+    private fun sendOrientationChange(rotation: Int) {
+        val view = displayView ?: return
+        adb.sendFrame(
+            ProtocolCodec.encodeOrientationChange(
+                OrientationChange(
+                    rotation = rotation,
+                    screenWidth = view.width,
+                    screenHeight = view.height,
+                )
+            )
+        )
+    }
+
+    // ==================== 解码器管理 ====================
+
+    /** Surface 就绪且已知视频参数时启动解码器 (decoderLock 串行化, 可重入) */
+    private fun maybeStartDecoder() {
+        synchronized(decoderLock) {
+            val target = surface ?: run {
+                android.util.Log.d("USS-Svc", "decode:skip surface=null")
+                return
+            }
+            if (decoder.isRunning()) {
+                android.util.Log.d(
+                    "USS-Svc",
+                    "decode:skip running (surface=0x${Integer.toHexString(surfaceIdentity)})"
+                )
+                return
+            }
+            if (videoWidth <= 0 || videoHeight <= 0) {
+                android.util.Log.d("USS-Svc", "decode:skip dim=$videoWidth x $videoHeight")
+                return
+            }
+            android.util.Log.d(
+                "USS-Svc",
+                "decode:start $videoWidth x $videoHeight " +
+                    "surface=0x${Integer.toHexString(System.identityHashCode(target))}"
+            )
+            val mime = when (videoCodec) {
+                VideoCodec.H264.code -> VideoDecoder.MIMETYPE_AVC
+                VideoCodec.AV1.code -> MIME_AV1
+                else -> VideoDecoder.MIMETYPE_HEVC
+            }
+            if (decoder.start(videoWidth, videoHeight, mime, target, currentRotation)) {
+                // 已有流的情况下请求关键帧, 避免花屏
+                adb.sendFrame(ProtocolCodec.encodeRequestIdr())
+            }
+        }
+    }
+
+    /** VideoDecoder 回调 (解码线程) */
+    private val decoderListener = object : VideoDecoder.Listener {
+        override fun onKeyFrameLost() {
+            // 丢关键帧: 向 PC 请求 IDR
+            adb.sendFrame(ProtocolCodec.encodeRequestIdr())
+        }
+
+        override fun onDecoderError(error: Exception) {
+            postState(State.CONNECTED, getString(R.string.status_connected))
+        }
+    }
+
+    /** VideoSurfaceView 回调 → 解码器 / 协议 */
+    private val displayListener = object : VideoSurfaceView.Listener {
+        override fun onSurfaceReady(holder: SurfaceHolder) {
+            val newSurface = holder.surface
+            val newId = System.identityHashCode(newSurface)
+            synchronized(decoderLock) {
+                // Surface 变化判定: identity 变化, 或经历了销毁重建 (销毁时 identity 归零)。
+                // holder.surface 每次返回同一 Java 对象, 仅比引用无法发现重建。
+                val changed = newId != surfaceIdentity
+                surface = newSurface
+                surfaceIdentity = newId
+                if (changed) {
+                    android.util.Log.d(
+                        "USS-Svc",
+                        "surface: ready changed -> 0x${Integer.toHexString(newId)}"
+                    )
+                    if (decoder.isRunning()) {
+                        // Surface 重建: 必须 stop + start 重绑新 producer,
+                        // 禁止 isRunning 早退, 否则旧 codec 继续渲染到已废弃队列
+                        decoder.stop()
+                    }
+                }
+                maybeStartDecoder()
+            }
+        }
+
+        override fun onSurfaceDestroyed() {
+            synchronized(decoderLock) {
+                surface = null
+                surfaceIdentity = 0 // 归零: 下次 onSurfaceReady 强制视为 Surface 变化并重绑
+                decoder.stop()
+            }
+        }
+
+        override fun onRotationChanged(rotation: Int) {
+            // 平板物理方向变化: 用 KEY_ROTATION 让画面转正, 重建解码器应用新方向
+            android.util.Log.d("USS-Svc", "onRotationChanged: $rotation")
+            synchronized(decoderLock) {
+                currentRotation = rotation
+                if (decoder.isRunning()) {
+                    decoder.stop()
+                    maybeStartDecoder()
+                    adb.sendFrame(ProtocolCodec.encodeRequestIdr())
+                }
+            }
+        }
+    }
+
+    // ==================== 暂停 / 恢复 ====================
+
+    private fun setPaused(value: Boolean) {
+        if (paused == value) return
+        paused = value
+        if (value) {
+            postState(State.PAUSED, getString(R.string.status_paused))
+        } else {
+            // 恢复: 清空积压帧并请求关键帧, 画面立即刷新
+            synchronized(decoderLock) { decoder.flush() }
+            adb.sendFrame(ProtocolCodec.encodeRequestIdr())
+            postState(State.STREAMING, getString(R.string.status_streaming))
+        }
+    }
+
+    // ==================== 心跳 ====================
+
+    private val heartbeatRunnable = object : Runnable {
+        override fun run() {
+            if (adb.isConnected()) {
+                adb.sendFrame(
+                    ProtocolCodec.encodeHeartbeat(
+                        Heartbeat(timestamp = System.currentTimeMillis(), direction = 1)
+                    )
+                )
+            }
+            mainHandler.postDelayed(this, HEARTBEAT_INTERVAL_MS)
+        }
+    }
+
+    private fun startHeartbeat() {
+        stopHeartbeat()
+        mainHandler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
+    }
+
+    private fun stopHeartbeat() {
+        mainHandler.removeCallbacks(heartbeatRunnable)
+    }
+
+    // ==================== 前台通知 (暂停/恢复/断开) ====================
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW, // 常驻通知不发声
+        ).apply {
+            description = getString(R.string.notification_channel_desc)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        // 通知动作 → 服务 Intent (PendingIntent.getService)
+        val pauseIntent = servicePendingIntent(ACTION_PAUSE, REQ_PAUSE)
+        val resumeIntent = servicePendingIntent(ACTION_RESUME, REQ_RESUME)
+        val disconnectIntent = servicePendingIntent(ACTION_DISCONNECT, REQ_DISCONNECT)
+
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_sdcard_usb)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(getString(R.string.notification_text))
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_pause,
+                    getString(R.string.action_pause),
+                    pauseIntent,
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_play,
+                    getString(R.string.action_resume),
+                    resumeIntent,
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    getString(R.string.action_disconnect),
+                    disconnectIntent,
+                ).build()
+            )
+            .build()
+    }
+
+    private fun servicePendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, ScreenService::class.java).setAction(action)
+        return PendingIntent.getService(
+            this, requestCode, intent, PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /**
+     * 前台服务启动: 3 参重载 (API 29+) 携带 dataSync 类型, 低版本用 2 参。
+     *
+     * 类型选 dataSync 而非 connectedDevice:
+     *   Android 14+ 对 connectedDevice 要求额外具备 USB/蓝牙/网络类权限之一,
+     *   本项目走 ADB 隧道后不申请这些权限, 会抛 SecurityException 导致闪退。
+     *   dataSync 只需 FOREGROUND_SERVICE_DATA_SYNC 单一权限。
+     */
+    private fun startForegroundCompat() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    // ==================== FLAG_KEEP_SCREEN_ON / 唤醒锁 ====================
+
+    /**
+     * 设置窗口 FLAG_KEEP_SCREEN_ON: 窗口可见期间屏幕保持常亮。
+     * 由服务层统一管理, Activity 绑定显示层时调用。
+     */
+    private fun keepScreenOn(window: Window, enable: Boolean) {
+        if (enable) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    /** PARTIAL_WAKE_LOCK: 息屏后 CPU 仍运行, 保证投屏会话不中断 */
+    private fun acquireWakeLock() {
+        if (wakeLock == null) {
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "uss:screen").apply {
+                setReferenceCounted(false)
+            }
+        }
+        wakeLock?.let { if (!it.isHeld) it.acquire() }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+    }
+
+    // ==================== 状态上报 ====================
+
+    private fun postState(newState: State, message: String) {
+        state = newState
+        mainHandler.post { stateListener?.onStateChanged(newState, message) }
+    }
+
+    companion object {
+        /** 服务动作 */
+        const val ACTION_CONNECT = "com.usbsecondscreen.action.CONNECT"
+        const val ACTION_PAUSE = "com.usbsecondscreen.action.PAUSE"
+        const val ACTION_RESUME = "com.usbsecondscreen.action.RESUME"
+        const val ACTION_DISCONNECT = "com.usbsecondscreen.action.DISCONNECT"
+
+        private const val CHANNEL_ID = "uss_screen"
+        private const val NOTIFICATION_ID = 1
+
+        private const val REQ_PAUSE = 10
+        private const val REQ_RESUME = 11
+        private const val REQ_DISCONNECT = 12
+
+        /** 心跳间隔 (ms) */
+        private const val HEARTBEAT_INTERVAL_MS = 5_000L
+
+        /** AV1 MIME (MediaFormat.MIMETYPE_VIDEO_AV1, API 30+; 此处用字符串常量兼容 minSdk 26) */
+        private const val MIME_AV1 = "video/av1"
+    }
+}

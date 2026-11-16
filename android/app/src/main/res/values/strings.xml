@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    USB Second Screen - 字符串资源
+    所有用户可见文案集中在此, 便于后续本地化。
+-->
+<resources>
+    <string name="app_name">USB Second Screen</string>
+
+    <!-- 连接状态 -->
+    <string name="status_idle">未连接：请用 USB 数据线连接电脑</string>
+    <string name="status_accessory_found">检测到 AOA 配件，正在请求权限…</string>
+    <string name="status_connecting">正在连接…</string>
+    <string name="status_connected">已连接，等待视频流…</string>
+    <string name="status_streaming">正在投屏</string>
+    <string name="status_paused">已暂停投屏</string>
+    <string name="status_disconnected">连接已断开</string>
+    <!-- ADB 隧道连接失败提示: PC 端未启动 / 未执行 adb reverse / USB 未连接 -->
+    <string name="status_connect_failed">连接失败：请确认电脑端已启动且 USB 已连接</string>
+
+    <!-- 按钮 -->
+    <string name="btn_start">启动副屏</string>
+    <string name="btn_stop">断开副屏</string>
+
+    <!-- 前台服务通知 -->
+    <string name="notification_channel_name">副屏服务</string>
+    <string name="notification_channel_desc">USB Second Screen 前台服务通知（暂停/恢复/断开）</string>
+    <string name="notification_title">USB Second Screen 运行中</string>
+    <string name="notification_text">平板正在作为 Windows 扩展屏工作</string>
+
+    <!-- 通知动作 -->
+    <string name="action_pause">暂停</string>
+    <string name="action_resume">恢复</string>
+    <string name="action_disconnect">断开</string>
+</resources>

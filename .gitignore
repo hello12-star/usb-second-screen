@@ -1,0 +1,36 @@
+# ---- Android 构建产物 ----
+android/app/build/
+android/build/
+android/.gradle/
+android/.idea/
+android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# ---- Windows 构建产物 ----
+windows/build/
+build/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
+
+# ---- 运行时/临时产物 ----
+*.log
+*.tmp
+dist/*.png
+%TEMP%
+
+# ---- 编辑器 ----
+.vs/
+.vscode/
+*.user
+*.suo
