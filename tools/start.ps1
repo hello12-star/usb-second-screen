@@ -24,6 +24,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# 强制控制台输出编码为 UTF-8。
+# 为什么必须: 从桌面快捷方式双击启动时, PowerShell 的默认代码页不是 UTF-8,
+# 导致我们读取 uss_app.exe 的中文输出(显示器列表里的"是/否")时得到乱码,
+# 判定逻辑失效 -> 误报"未找到虚拟显示器" (实测)。
+try {
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    # 同时切换代码页, 保证子进程输出也按 UTF-8 解码
+    & chcp.com 65001 > $null 2>&1
+} catch { }
+
 # ---------------------------------------------------------------- 路径解析
 $Root = Split-Path -Parent $PSScriptRoot
 $Exe = Join-Path $Root 'windows\build\bin\uss_app.exe'
@@ -90,26 +101,81 @@ Write-Host "  adb   : $Adb"
 Write-Host ""
 Write-Host "[1/5] 检测虚拟显示器..."
 
+# 用 Windows API 直接枚举显示器并取得桌面位置, 不解析程序输出的文本。
+# 为什么: 从桌面快捷方式启动时 PowerShell 代码页可能不是 UTF-8,
+# uss_app.exe 输出的中文(是/否)会变成乱码, 依赖中文匹配必然失败。
+# 主屏的桌面位置恒为 (0,0), 其余即是副屏。
+$enumCode = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class UssMon {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left, Top, Right, Bottom; }
+  public delegate bool MonitorEnumProc(IntPtr hMon, IntPtr hdc, ref RECT rc, IntPtr data);
+  [DllImport("user32.dll")]
+  public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc cb, IntPtr data);
+  public static List<int[]> GetRects() {
+    var list = new List<int[]>();
+    MonitorEnumProc proc = (IntPtr h, IntPtr dc, ref RECT rc, IntPtr d) => {
+      list.Add(new int[] { rc.Left, rc.Top, rc.Right, rc.Bottom });
+      return true;
+    };
+    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, proc, IntPtr.Zero);
+    return list;
+  }
+  // 返回所有非主屏的桌面矩形 (主屏 = Left==0 && Top==0)
+  public static List<int[]> GetSecondaryRects() {
+    var res = new List<int[]>();
+    foreach (var r in GetRects()) {
+      if (r[0] != 0 || r[1] != 0) res.Add(r);
+    }
+    return res;
+  }
+}
+'@
+
+$secondaryRects = @()
+try {
+    Add-Type -TypeDefinition $enumCode -Language CSharp -ErrorAction Stop
+    $secondaryRects = [UssMon]::GetSecondaryRects()
+} catch {
+    Write-Host "      API 枚举失败: $($_.Exception.Message)" -ForegroundColor Yellow
+}
+
+# 同时保留文本解析作为兜底 (命令行环境下正常工作)
 $monitorOutput = & $Exe --list-monitors 2>&1 | Out-String
-# 显示器设备名形如 \\.\DISPLAY18 —— 用 Escape 构造正则, 避免反斜杠转义踩坑
 $devPattern = [regex]::Escape('\\.\') + '(DISPLAY\d+)'
-$lines = $monitorOutput -split "`r?`n" | Where-Object { [regex]::IsMatch($_, $devPattern) }
+$foundDevices = @()
+foreach ($ln in ($monitorOutput -split "`r?`n")) {
+    $m = [regex]::Match($ln, $devPattern)
+    if ($m.Success) { $foundDevices += ('\\.\' + $m.Groups[1].Value) }
+}
 
 $chosen = ''
 if ($MonitorName) {
-    # 允许用户只写 DISPLAY18 或完整 \\.\DISPLAY18
     $want = $MonitorName
     if ($want -notmatch '^\\\\') { $want = '\\.\' + $want }
-    if ($monitorOutput -match [regex]::Escape($want)) { $chosen = $want }
-} else {
-    # 自动挑选"非主屏"的第一台: 输出里带 "否" 表示非主屏
-    foreach ($ln in $lines) {
-        $m = [regex]::Match($ln, $devPattern)
-        if ($m.Success -and $ln -match '否') {
-            $chosen = '\\.\' + $m.Groups[1].Value
-            break
-        }
+    if ($monitorOutput -match [regex]::Escape($want)) {
+        $chosen = $want
+    } elseif ($foundDevices.Count -ge 2) {
+        $chosen = $foundDevices[1]
     }
+} elseif ($secondaryRects.Count -gt 0) {
+    # API 确认存在副屏: 选第二台设备名 (第一台是主屏)
+    Write-Host "      API 检测到 $($secondaryRects.Count) 块副屏"
+    if ($foundDevices.Count -ge 2) {
+        $chosen = $foundDevices[1]
+    } elseif ($foundDevices.Count -eq 1) {
+        $chosen = $foundDevices[0]
+    }
+    if ($chosen) {
+        $r = $secondaryRects[0]
+        Write-Host "      副屏桌面位置: ($($r[0]),$($r[1]))-($($r[2]),$($r[3]))"
+    }
+} elseif ($foundDevices.Count -ge 2) {
+    # 兜底: 文本解析出多台设备
+    $chosen = $foundDevices[1]
 }
 
 if (-not $chosen) {
