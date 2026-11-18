@@ -11,8 +11,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.view.MotionEvent
+import android.view.View
 import android.widget.Button
 import android.widget.TextView
+import com.usbsecondscreen.display.CursorOverlayView
 import com.usbsecondscreen.display.VideoSurfaceView
 import com.usbsecondscreen.service.ScreenService
 
@@ -34,6 +36,8 @@ import com.usbsecondscreen.service.ScreenService
 class MainActivity : Activity() {
 
     private lateinit var videoSurface: VideoSurfaceView
+    private lateinit var cursorOverlay: CursorOverlayView
+    private lateinit var statusBar: View
     private lateinit var statusText: TextView
     private lateinit var startButton: Button
 
@@ -46,8 +50,15 @@ class MainActivity : Activity() {
             service = screenService
             // 绑定显示层: Surface 创建/销毁/旋转 → 解码器与协议层 (含 FLAG_KEEP_SCREEN_ON)
             screenService.attachDisplay(videoSurface)
+            // 指针叠加层: 已停用。
+            // 原因: PC 端现在把鼠标指针直接合成进视频帧 (与画面严格同帧),
+            // 若这里再画一层, 会出现两个不同大小/位置的光标, 且因刷新时机不同而闪烁。
+            // 保留 attachCursorOverlay 接口以备回退。
+            // screenService.attachCursorOverlay(cursorOverlay)
             // 接收服务状态 (连接状态显示)
             screenService.stateListener = stateListener
+            // 服务可能已处于连接状态: 立即同步一次状态条显隐
+            updateStatusBarVisibility(screenService.state)
             updateButton()
         }
 
@@ -62,7 +73,20 @@ class MainActivity : Activity() {
         override fun onStateChanged(state: ScreenService.State, message: String) {
             statusText.text = message
             updateButton()
+            updateStatusBarVisibility(state)
         }
+    }
+
+    /**
+     * 状态条显隐。
+     *
+     * 投屏正常时隐藏整条 (含半透明黑底), 让画面全屏无遮挡;
+     * 未连接/连接中/暂停/断开时显示, 便于查看状态和手动操作。
+     */
+    private fun updateStatusBarVisibility(state: ScreenService.State) {
+        val streaming = state == ScreenService.State.CONNECTED ||
+            state == ScreenService.State.STREAMING
+        statusBar?.visibility = if (streaming) View.GONE else View.VISIBLE
     }
 
     // ==================== 生命周期 ====================
@@ -72,6 +96,8 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         videoSurface = findViewById(R.id.videoSurface)
+        cursorOverlay = findViewById(R.id.cursorOverlay)
+        statusBar = findViewById(R.id.statusBar)
         statusText = findViewById(R.id.tvStatus)
         startButton = findViewById(R.id.btnStart)
 

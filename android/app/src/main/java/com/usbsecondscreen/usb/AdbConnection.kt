@@ -59,6 +59,13 @@ class AdbConnection(
         /** 收到一帧视频编码数据 (Annex-B NAL)。pts 单位 us, flags 见 [FrameFlag] */
         fun onVideoFrame(pts: Long, flags: Int, data: ByteArray)
 
+        /**
+         * 收到与视频帧同帧的鼠标指针坐标。
+         * DXGI 桌面图像不含指针, 由 PC 端随帧上报, 这里驱动叠加层绘制。
+         * 默认空实现: 不关心指针的调用方无需覆写。
+         */
+        fun onCursorPos(x: Int, y: Int, visible: Boolean) {}
+
         /** 收到一条控制消息。payload 不含 3 字节帧头, 类型见 [CtrlMsgType] */
         fun onControlMessage(type: Int, payload: ByteArray)
 
@@ -302,7 +309,8 @@ class AdbConnection(
         try {
             var frameCount = 0L
             while (isActive(gen)) {
-                // 视频通道只承载视频帧: [PTS(8B)][Flags(1B)][Size(4B)][Payload]
+                // 视频通道只承载视频帧:
+                // [PTS(8)][Flags(1)][Size(4)][CursorX(2)][CursorY(2)][CursorVisible(1)][Payload]
                 val headerBytes = reader.readExact(VIDEO_HEADER_SIZE)
                 val header = ProtocolCodec.decodeVideoFrameHeader(headerBytes)
                     ?: throw IOException("视频帧头非法 (Size 超限)")
@@ -312,9 +320,15 @@ class AdbConnection(
                 val data = reader.readExact(header.size)
                 frameCount++
                 if (frameCount <= 3 || frameCount % 60 == 0L) {
-                    Log.d(TAG, "视频帧 #$frameCount: size=${header.size} flags=0x${header.flags.toString(16)}")
+                    Log.d(TAG, "视频帧 #$frameCount: size=${header.size} flags=0x${header.flags.toString(16)} " +
+                        "cursor=(${header.cursorX},${header.cursorY}) vis=${header.cursorVisible}")
                 }
                 listener.onVideoFrame(header.pts, header.flags, data)
+                // 指针坐标与画面同帧到达: 立即更新叠加层, 避免走控制通道的时序错位。
+                // cursorX < 0 表示本帧无指针信息, 保持上次状态。
+                if (header.cursorX >= 0) {
+                    listener.onCursorPos(header.cursorX, header.cursorY, header.cursorVisible)
+                }
             }
         } catch (e: EOFException) {
             Log.w(TAG, "视频通道 EOF (gen=$gen)")

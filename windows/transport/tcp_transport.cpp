@@ -566,13 +566,22 @@ bool TcpTransport::sendAll(SocketHandle handle, const uint8_t* data, size_t size
 
 bool TcpTransport::sendVideoFrame(uint64_t pts, uint8_t flags, const uint8_t* data,
                                   uint32_t size) {
+    // 无指针信息的旧路径: 指针字段填 -1 (解码端保持上次状态)
+    return sendVideoFrameEx(pts, flags, data, size, -1, -1, 0);
+}
+
+bool TcpTransport::sendVideoFrameEx(uint64_t pts, uint8_t flags, const uint8_t* data,
+                                    uint32_t size, int16_t cursorX, int16_t cursorY,
+                                    uint8_t cursorVisible) {
     if (state_.load() != State::Connected || ioFailed_.load()) {
         return false;
     }
 
-    // 序列化: [PTS(8B)][Flags(1B)][Size(4B)][Payload]:
-    // 与 AOA 方案线格式完全一致, Android 侧解析逻辑可直接复用
-    const std::vector<uint8_t> frame = codec::encodeVideoFrame(pts, flags, data, size);
+    // 序列化: [PTS(8)][Flags(1)][Size(4)][CursorX(2)][CursorY(2)][CursorVisible(1)][Payload]
+    // 指针坐标并入视频帧头: 控制通道与视频通道是两条独立 TCP 连接, 无时序保证,
+    // 指针若走控制通道会与画面差数帧, 表现为"指针位置和内容对不上"。
+    const std::vector<uint8_t> frame =
+        codec::encodeVideoFrameEx(pts, flags, data, size, cursorX, cursorY, cursorVisible);
     if (frame.empty()) {
         return false;
     }
@@ -629,8 +638,34 @@ bool TcpTransport::sendControlMessage(protocol::CtrlMsgType type, const uint8_t*
     return true;
 }
 
-// ==================== 回调 ====================
+bool TcpTransport::sendControlMessageBestEffort(protocol::CtrlMsgType type,
+                                                const uint8_t* payload,
+                                                uint16_t length) {
+    if (state_.load() != State::Connected || ioFailed_.load()) {
+        return false;
+    }
 
+    const std::vector<uint8_t> frame = codec::encodeCtrlFrame(type, payload, length);
+    if (frame.empty()) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> sendLock(controlSendMutex_);
+        std::shared_lock<std::shared_mutex> sessionLock(sessionMutex_);
+        if (state_.load() == State::Connected && !ioFailed_.load()) {
+            const SocketHandle sock = controlSock_;
+            if (sock != kInvalidSocket) {
+                // 失败时不调用 handleIoFailure: 指针是提示性数据,
+                // 单次发送失败不能把整条投屏连接判死。
+                return sendAll(sock, frame.data(), frame.size(), "控制通道");
+            }
+        }
+    }
+    return false;
+}
+
+// ==================== 回调 ====================
 void TcpTransport::setControlHandler(ControlHandler handler) {
     std::lock_guard<std::mutex> lock(handlerMutex_);
     controlHandler_ = std::move(handler);

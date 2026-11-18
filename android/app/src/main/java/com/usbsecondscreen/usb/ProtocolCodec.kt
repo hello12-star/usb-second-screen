@@ -40,7 +40,11 @@ enum class CtrlMsgType(val code: Int) {
     // 视频控制
     REQUEST_IDR(0x30),          // Android → Windows
     VIDEO_STATS(0x31),          // Android → Windows
-    BITRATE_ADAPT(0x32);        // 双向
+    BITRATE_ADAPT(0x32),        // 双向
+
+    // 鼠标指针 (Windows → Android)
+    // DXGI 桌面图像不含指针, PC 端上报坐标, 由 CursorOverlayView 叠加绘制
+    CURSOR_POS(0x40);
 
     companion object {
         fun fromCode(code: Int): CtrlMsgType? = entries.firstOrNull { it.code == code }
@@ -182,11 +186,21 @@ data class ScrollEvent(
     val vScroll: Float,
 )
 
-/** 视频帧头 (VideoFrameHeader): [PTS(8B)][Flags(1B)][Size(4B)] */
+/** 鼠标指针位置 (CursorPos): x/y 为视频画面内像素坐标, visible 是否可见 */
+data class CursorPos(
+    val x: Int,
+    val y: Int,
+    val visible: Boolean,
+)
+
+/** 视频帧头 (VideoFrameHeader): 含与画面同帧的指针坐标 */
 data class VideoFrameHeader(
     val pts: Long,              // us
     val flags: Int,             // FrameFlag
     val size: Int,              // payload 长度
+    val cursorX: Int = -1,      // 指针 X (-1 = 本帧无指针信息)
+    val cursorY: Int = -1,      // 指针 Y
+    val cursorVisible: Boolean = false,
 )
 
 // ==================== 编解码器 ====================
@@ -204,8 +218,11 @@ object ProtocolCodec {
     /** 控制消息最大尺寸 (含帧头), uss_protocol.h: CTRL_MSG_MAX_SIZE */
     const val CTRL_MSG_MAX_SIZE = 1024
 
-    /** 视频帧头长度: [PTS(8B)][Flags(1B)][Size(4B)], uss_protocol.h: VIDEO_HEADER_SIZE */
-    const val VIDEO_HEADER_SIZE = 13
+    /**
+     * 视频帧头长度: [PTS(8B)][Flags(1B)][Size(4B)][CursorX(2B)][CursorY(2B)][CursorVisible(1B)]
+     * uss_protocol.h: VIDEO_HEADER_SIZE = 18
+     */
+    const val VIDEO_HEADER_SIZE = 18
 
     /** 单消息最多触点数, uss_protocol.h: MAX_TOUCH_POINTS */
     const val MAX_TOUCH_POINTS = 10
@@ -221,6 +238,7 @@ object ProtocolCodec {
     private const val ORIENTATION_CHANGE_PAYLOAD = 10   // 2+4+4
     private const val STYLUS_EVENT_PAYLOAD = 34         // 8+1+6*4+1
     private const val SCROLL_EVENT_PAYLOAD = 24         // 8+4*4
+    private const val CURSOR_POS_PAYLOAD = 5            // 2+2+1
     private const val TOUCH_EVENT_FIXED_PAYLOAD = 11    // 8+1+1+1 (含 actionIndex)
     private const val TOUCH_CONTACT_PAYLOAD = 20        // 4+4*4
 
@@ -273,15 +291,24 @@ object ProtocolCodec {
         val flags = buf.get().toInt() and 0xFF   // u8
         val size = buf.int                       // u32 LE (超过 Int 范围时为负, 一并拒绝)
         if (size < 0 || size > MAX_VIDEO_PAYLOAD) return null
-        return VideoFrameHeader(pts, flags, size)
+        // 指针坐标 (与画面同帧): -1 表示本帧无指针信息, 保持上次状态
+        val cursorX = buf.short.toInt()
+        val cursorY = buf.short.toInt()
+        val cursorVisible = (buf.get().toInt() and 0xFF) != 0
+        return VideoFrameHeader(pts, flags, size, cursorX, cursorY, cursorVisible)
     }
 
     /** 编码视频帧头 (对称接口, 供测试/工具使用) */
-    fun encodeVideoFrameHeader(pts: Long, flags: Int, size: Int): ByteArray {
+    fun encodeVideoFrameHeader(pts: Long, flags: Int, size: Int,
+                               cursorX: Int = -1, cursorY: Int = -1,
+                               cursorVisible: Boolean = false): ByteArray {
         val buf = newLeBuffer(VIDEO_HEADER_SIZE)
         buf.putLong(pts)
         buf.put(flags.toByte())
         buf.putInt(size)
+        buf.putShort(cursorX.toShort())
+        buf.putShort(cursorY.toShort())
+        buf.put(if (cursorVisible) 1 else 0)
         return buf.array()
     }
 
@@ -505,6 +532,22 @@ object ProtocolCodec {
         body.putFloat(msg.hScroll)
         body.putFloat(msg.vScroll)
         return encodeCtrlFrame(CtrlMsgType.SCROLL_EVENT.code, body.array())
+    }
+
+    // ==================== 鼠标指针位置 ====================
+
+    /**
+     * 解析 CURSOR_POS 负载 (5B: int16 x, int16 y, uint8 visible)。
+     * 坐标为视频画面内的像素位置, 由 CursorOverlayView 叠加绘制。
+     */
+    fun decodeCursorPos(payload: ByteArray): CursorPos? {
+        if (payload.size != CURSOR_POS_PAYLOAD) return null
+        val buf = leBuffer(payload, 0, payload.size)
+        return CursorPos(
+            x = buf.short.toInt(),       // int16 小端, 保留符号
+            y = buf.short.toInt(),
+            visible = (buf.get().toInt() and 0xFF) != 0
+        )
     }
 
     // ==================== 无负载消息 (uss_protocol.h 未定义结构体) ====================

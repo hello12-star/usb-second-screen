@@ -115,9 +115,20 @@ public:
     // 发送视频帧: 序列化 [PTS][Flags][Size][Payload] 后写视频通道
     bool sendVideoFrame(uint64_t pts, uint8_t flags, const uint8_t* data, uint32_t size);
 
+    // 发送视频帧 (含指针坐标): 指针与画面严格同帧。
+    // cursorX/Y 为 -1 表示本帧无指针信息。
+    bool sendVideoFrameEx(uint64_t pts, uint8_t flags, const uint8_t* data, uint32_t size,
+                          int16_t cursorX, int16_t cursorY, uint8_t cursorVisible);
+
     // 发送控制消息: 序列化 [Type][Length][Payload] 后写控制通道
     bool sendControlMessage(protocol::CtrlMsgType type, const uint8_t* payload,
                             uint16_t length);
+
+    // 发送控制消息 (尽力而为): 用于 CURSOR_POS 这类"丢了也不影响可用性"的
+    // 高频提示性消息。与 sendControlMessage 的唯一区别是**发送失败不断链**——
+    // 指针消息失败不应把整条投屏连接判死。
+    bool sendControlMessageBestEffort(protocol::CtrlMsgType type, const uint8_t* payload,
+                                      uint16_t length);
 
     void setControlHandler(ControlHandler handler);
     void setStateHandler(StateHandler handler);

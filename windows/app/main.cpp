@@ -300,6 +300,11 @@ int main(int argc, char** argv) {
             }
             continue;
         }
+        if (arg == L"--cursor") {
+            // 把鼠标指针合成进视频帧 (与画面严格同帧)
+            options.cursorOverlay = true;
+            continue;
+        }
         if (arg == L"--gop") {
             std::string value;
             if (!nextValue(i, &value) ||

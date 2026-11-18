@@ -160,7 +160,17 @@ bool NvencEncoder::InitEncoder()
     encConfig.frameIntervalP = 1;                      // 无 B 帧, 低延迟
     encConfig.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;  // CBR 码率控制
 
-    // VBV 缓冲 = vbvFrameCount 帧的数据量 (低延迟取 1 帧)
+    // VBV 缓冲 = vbvFrameCount 帧的数据量
+    //
+    // 【为什么不能是 1 帧】
+    // VBV 是编码器的"码率水桶": 每帧可用的比特受它约束。
+    // 取 1 帧时, 单帧上限 ≈ bitrate/fps (20Mbps@60fps 约 41KB)。
+    // 高动态内容 (视频播放、快速滚动) 单帧需要的比特远超这个值,
+    // 编码器只能强行大幅压缩 -> 块效应/马赛克/局部花屏。
+    // 实测刷抖音时: 码率上不去 (目标 20M 实测 9M), fps 掉到 25-35,
+    //               画面时不时局部闪花。
+    // 取 2-3 帧可让编码器在帧间平滑比特分配, 高动态帧能临时借用蓄水池,
+    // 代价是增加约 1 帧 (16ms) 的端到端延迟 —— 对副屏用途可接受。
     const uint64_t vbvBytes =
         (static_cast<uint64_t>(m_config.bitrateBps) * m_fpsDen * m_config.vbvFrameCount) /
         m_fpsNum;

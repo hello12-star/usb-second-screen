@@ -56,6 +56,10 @@ struct CaptureConfig {
     std::wstring outputName;     // 目标显示器设备名; 空 = 主显示器
     uint32_t targetFps = 60;     // 目标帧率 (60 / 120)
     bool detectStatic = true;    // 启用静态画面检测
+    // 是否把鼠标指针合成进采集纹理。
+    // 默认关闭: 光标合成仍在调试中 (MASKED_COLOR 类型会产生黑块),
+    // 关闭可保证画面干净。用 --cursor 命令行开关启用。
+    bool enableCursorOverlay = false;
 };
 
 // 采集结果状态
@@ -113,7 +117,20 @@ public:
 
     uint32_t GetWidth() const;
     uint32_t GetHeight() const;
+
+    // 被帧率节流丢弃的帧数 (诊断: 区分「节流丢帧」与「DXGI 没给新帧」)
+    uint64_t GetThrottleDropCount() const { return m_throttleDrops; }
     uint32_t GetTargetFps() const;
+
+    // ---- 鼠标指针状态 ----
+    // DXGI Desktop Duplication 的桌面图像不含鼠标指针 (API 设计如此)。
+    // 本类只负责把指针的**位置与可见性**暴露给上层, 由 Android 端叠加绘制;
+    // 不在 PC 端做 GPU 合成, 避免每帧全屏 CopyResource 的显存带宽开销
+    // (2560x1440 每帧 14.7MB, 60fps 约 884MB/s, 会明显拖慢帧率)。
+    bool IsCursorVisible() const { return m_cursorVisible; }
+    POINT GetCursorPos() const { return m_cursorPos; }
+    // 指针自上一帧以来是否移动/显隐变化 (用于触发一帧编码让 Android 更新位置)
+    bool IsCursorMoved() const { return m_cursorMoved; }
 
 private:
     // 按输出名定位显示器, 并返回对应适配器/输出的 COM 对象
@@ -139,13 +156,94 @@ private:
     ComPtr<ID3D11Texture2D> m_frameTexture;
     bool m_frameAcquired = false;
 
+    // ---- 采集拷贝纹理 (解耦"采集"与"编码"的串行关系) ----
+    // DXGI 在持有帧期间不累积桌面更新。若把 ReleaseFrame 推迟到编码完成之后,
+    // 编码耗时 (实测 5.4ms) 内产生的桌面帧全部丢失, 帧率从 64fps 掉到 50fps。
+    // 因此采集后立刻拷贝到本纹理并即时 ReleaseFrame, 让 DXGI 继续收帧。
+    ComPtr<ID3D11Texture2D> m_copyTexture;
+    uint32_t m_copyW = 0;
+    uint32_t m_copyH = 0;
+    // 诊断: 全屏 CopyResource 耗时统计
+    int64_t m_copyUsSum = 0;
+    uint64_t m_copyCount = 0;
+
+    // ---- 光标合成 (把指针画进采到的纹理) ----
+    //
+    // 为什么在 PC 端画而不是 Android 叠加:
+    //   Android 端 overlay 是独立 View, 与 SurfaceView 的视频渲染刷新时机不同,
+    //   必然产生错位/滞后/闪烁 (实测: 移动不顺畅、长按后出现两个不同大小的光标)。
+    //   把指针画进视频帧后, 它与画面严格同帧, 不存在同步问题。
+    //
+    // 为什么不会拖慢帧率:
+    //   早期在 PC 端合成时每帧额外做一次全屏 CopyResource (2560x1440 = 14.7MB),
+    //   导致帧率掉到 6fps。现在采集层本来就要拷贝到 m_copyTexture, 只需在这张
+    //   纹理上多画一个小 quad (<0.1ms), 无额外全屏拷贝。
+    HRESULT EnsureCursorPipeline(uint32_t width, uint32_t height);
+    void UpdateCursorTexture(const DXGI_OUTDUPL_FRAME_INFO& info);
+    void UploadCursorBGRA(const std::vector<uint8_t>& bgra, uint32_t outW, uint32_t outH);
+    void RenderCursorOnCopy(uint32_t width, uint32_t height, int32_t x, int32_t y);
+    void ReleaseCursorPipeline();
+
+    ComPtr<ID3D11RenderTargetView> m_copyRTV;      // m_copyTexture 的渲染目标
+    ComPtr<ID3D11VertexShader> m_cursorVS;
+    ComPtr<ID3D11PixelShader> m_cursorPS;
+    ComPtr<ID3D11Buffer> m_cursorVB;
+    ComPtr<ID3D11Buffer> m_cursorCB;
+    ComPtr<ID3D11InputLayout> m_cursorLayout;
+    ComPtr<ID3D11BlendState> m_cursorBlend;
+    ComPtr<ID3D11SamplerState> m_cursorSampler;
+    ComPtr<ID3D11RasterizerState> m_cursorRaster;
+    ComPtr<ID3D11Texture2D> m_cursorTex;
+    ComPtr<ID3D11ShaderResourceView> m_cursorSRV;
+    uint32_t m_cursorTexW = 0;
+    uint32_t m_cursorTexH = 0;
+    std::vector<uint8_t> m_cursorShapeBuf;   // (保留) DXGI 形状缓冲, 当前未使用
+    // GDI 光标位图缓存: 同一 HCURSOR 句柄表示形状未变, 无需重新渲染
+    void* m_lastHCursor = nullptr;           // HCURSOR (void* 避免头文件依赖)
+    bool m_sysCursorValid = false;           // GetCursorInfo 是否报告光标可见
+    // 实际绘制用的坐标缓存: 避免 DXGI Visible 抖动时坐标跳到 (0,0)
+    int32_t m_drawPosX = 0;
+    int32_t m_drawPosY = 0;
+    bool m_hasDrawPos = false;
+    // 光标热点: 指针定位点相对位图左上角的偏移, 绘制时需减去
+    int32_t m_cursorHotX = 0;
+    int32_t m_cursorHotY = 0;
+    bool m_cursorPipelineReady = false;
+
+    // ---- 鼠标指针 ----
+    // DXGI Desktop Duplication 返回的桌面图像**不含鼠标指针**(API 设计如此)。
+    // 本类只上报指针的位置/可见性, 由 Android 端叠加绘制。
+    // 不在 PC 端做 GPU 合成: 每帧全屏 CopyResource (2560x1440 = 14.7MB)
+    // 在 60fps 下需要约 884MB/s 显存带宽, 会显著拖慢帧率。
+    bool m_cursorVisible = false;
+    POINT m_cursorPos{0, 0};
+    bool m_lastCursorVisible = false;
+    POINT m_lastCursorPos{0, 0};
+    bool m_cursorMoved = false;
+
+    // 输出的上一帧 pts (微秒): 保证单调递增。
+    // 只有指针移动的帧 LastPresentTime 可能为 0 或不前进, 直接透传会让
+    // 解码器收到回退的 pts, 导致输出顺序错乱、画面黑白闪烁。
+    int64_t m_lastOutPtsUs = 0;
+    // 上一帧输出时的墙钟 (微秒): 用于给指针帧推算合理的 pts 增量。
+    // 若每次只 +1us, pts 会严重滞后于真实时间, 解码器调度错乱。
+    int64_t m_lastOutWallUs = 0;
+
     // 静态画面检测: 最近一次观察到的 LastPresentTime (100ns 单位)
     bool m_hasPresentTime = false;
     LONGLONG m_lastPresentQpc = 0;
 
     // 帧率控制
     int64_t m_frameIntervalUs = 0;  // 目标帧间隔 (微秒)
-    int64_t m_nextDueUs = 0;        // 下一帧最早接收时刻 (微秒)
+    // 下一帧最早呈现时刻 (100ns 单位, 基准为 DXGI 的 LastPresentTime)。
+    // 必须用呈现戳而非墙钟: AcquireNextFrame 的返回时刻含唤醒延迟, 用墙钟做
+    // 节流基准会把随机抖动当成"帧来得太早", 导致约一半帧被误丢 (实测 60->40fps)。
+    // 帧率上限控制 (墙钟最小间隔, 恒定速率无突发)
+    // 目标: 每帧至少间隔 1/targetFps, 保护解码端输入队列不溢出。
+    // 若发送 burst 快于屏幕物理刷新率, 平板端会丢 P 帧,
+    // H.265 参考链断裂 -> 持续花屏。
+    int64_t m_lastSentWallUs = 0;      // 上一帧发出时刻 (us)
+    uint64_t m_throttleDrops = 0;      // 被限速丢弃的帧数 (诊断)
 
     uint32_t m_width = 0;
     uint32_t m_height = 0;

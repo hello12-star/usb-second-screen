@@ -21,6 +21,7 @@ constexpr uint16_t kVideoConfigLen       = 18;  // 4+4+4+4+1+1
 constexpr uint16_t kOrientationChangeLen = 10;  // 2+4+4
 constexpr uint16_t kStylusEventLen       = 34;  // 8+1+(6*4)+1
 constexpr uint16_t kScrollEventLen       = 24;  // 8+(4*4)
+constexpr uint16_t kCursorPosLen         = 5;   // 2+2+1
 // TouchEvent 负载 = 8+1+1+1 + pointerCount * 20 (含 actionIndex)
 constexpr uint16_t kTouchEventFixedLen   = 11;
 constexpr uint16_t kTouchContactLen      = 20;  // 4+(4*4)
@@ -137,16 +138,29 @@ bool getF32LE(const uint8_t* data, size_t size, size_t& offset, float& v) {
 // ==================== 视频帧 ====================
 
 std::vector<uint8_t> encodeVideoFrameHeader(uint64_t pts, uint8_t flags, uint32_t size) {
+    // 无指针信息的帧头 (cursorX/Y = -1)
+    return encodeVideoFrameHeaderEx(pts, flags, size, -1, -1, 0);
+}
+
+std::vector<uint8_t> encodeVideoFrameHeaderEx(uint64_t pts, uint8_t flags, uint32_t size,
+                                              int16_t cursorX, int16_t cursorY,
+                                              uint8_t cursorVisible) {
     std::vector<uint8_t> out;
     out.reserve(protocol::VIDEO_HEADER_SIZE);
     putU64LE(out, pts);    // PTS(8B)
     putU8(out, flags);     // Flags(1B)
     putU32LE(out, size);   // Size(4B)
+    // 指针字段 (5B): 与视频帧同步, 保证指针位置和画面内容严格同帧
+    putU16LE(out, static_cast<uint16_t>(cursorX));
+    putU16LE(out, static_cast<uint16_t>(cursorY));
+    putU8(out, cursorVisible);
     return out;
 }
 
-std::vector<uint8_t> encodeVideoFrame(uint64_t pts, uint8_t flags,
-                                      const uint8_t* payload, uint32_t size) {
+std::vector<uint8_t> encodeVideoFrameEx(uint64_t pts, uint8_t flags,
+                                        const uint8_t* payload, uint32_t size,
+                                        int16_t cursorX, int16_t cursorY,
+                                        uint8_t cursorVisible) {
     if (payload == nullptr) {
         size = 0;
     }
@@ -155,10 +169,18 @@ std::vector<uint8_t> encodeVideoFrame(uint64_t pts, uint8_t flags,
     putU64LE(out, pts);
     putU8(out, flags);
     putU32LE(out, size);
+    putU16LE(out, static_cast<uint16_t>(cursorX));
+    putU16LE(out, static_cast<uint16_t>(cursorY));
+    putU8(out, cursorVisible);
     if (size > 0) {
         out.insert(out.end(), payload, payload + size);
     }
     return out;
+}
+
+std::vector<uint8_t> encodeVideoFrame(uint64_t pts, uint8_t flags,
+                                      const uint8_t* payload, uint32_t size) {
+    return encodeVideoFrameEx(pts, flags, payload, size, -1, -1, 0);
 }
 
 bool decodeVideoFrameHeader(const uint8_t* data, size_t size,
@@ -170,7 +192,18 @@ bool decodeVideoFrameHeader(const uint8_t* data, size_t size,
     if (!getU8(data, size, offset, out.flags)) {
         return false;
     }
-    return getU32LE(data, size, offset, out.size);
+    if (!getU32LE(data, size, offset, out.size)) {
+        return false;
+    }
+    uint16_t ux = 0;
+    uint16_t uy = 0;
+    if (!getU16LE(data, size, offset, ux) || !getU16LE(data, size, offset, uy) ||
+        !getU8(data, size, offset, out.cursorVisible)) {
+        return false;
+    }
+    out.cursorX = static_cast<int16_t>(ux);
+    out.cursorY = static_cast<int16_t>(uy);
+    return true;
 }
 
 // ==================== 控制帧 ====================
@@ -465,6 +498,41 @@ bool decodeScrollEvent(const uint8_t* data, size_t size, protocol::ScrollEvent& 
            getF32LE(data, size, offset, out.y) &&
            getF32LE(data, size, offset, out.hScroll) &&
            getF32LE(data, size, offset, out.vScroll);
+}
+
+// ==================== 鼠标指针位置 ====================
+
+std::vector<uint8_t> encodeCursorPos(const protocol::CursorPos& msg) {
+    std::vector<uint8_t> body;
+    body.reserve(kCursorPosLen);
+    const uint16_t ux = static_cast<uint16_t>(msg.x);
+    const uint16_t uy = static_cast<uint16_t>(msg.y);
+    putU8(body, static_cast<uint8_t>(ux & 0xFF));
+    putU8(body, static_cast<uint8_t>((ux >> 8) & 0xFF));
+    putU8(body, static_cast<uint8_t>(uy & 0xFF));
+    putU8(body, static_cast<uint8_t>((uy >> 8) & 0xFF));
+    putU8(body, msg.visible ? 1 : 0);
+    return makeCtrlFrame(CtrlMsgType::CURSOR_POS, body);
+}
+
+bool decodeCursorPos(const uint8_t* data, size_t size, protocol::CursorPos& out) {
+    if (!beginCtrlFrame(data, size, CtrlMsgType::CURSOR_POS, kCursorPosLen)) {
+        return false;
+    }
+    out.header.type = static_cast<uint8_t>(CtrlMsgType::CURSOR_POS);
+    out.header.length = kCursorPosLen;
+    size_t offset = sizeof(protocol::CtrlHeader);
+    if (offset + kCursorPosLen > size) {
+        return false;
+    }
+    const uint16_t ux = static_cast<uint16_t>(data[offset]) |
+                        (static_cast<uint16_t>(data[offset + 1]) << 8);
+    const uint16_t uy = static_cast<uint16_t>(data[offset + 2]) |
+                        (static_cast<uint16_t>(data[offset + 3]) << 8);
+    out.x = static_cast<int16_t>(ux);
+    out.y = static_cast<int16_t>(uy);
+    out.visible = data[offset + 4] != 0 ? 1 : 0;
+    return true;
 }
 
 } // namespace codec

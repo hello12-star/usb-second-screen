@@ -82,6 +82,7 @@ target_link_libraries(uss_codec
         d3d11
         dxgi
         dxguid
+        d3dcompiler
 )
 
 if(USS_ENABLE_NVENC)
@@ -136,4 +137,28 @@ if(USS_ENABLE_NVENC)
     add_subdirectory(app)
 else()
     message(STATUS "USS_ENABLE_NVENC=OFF: 跳过 app (会话编排层依赖 NVENC 编码模块)")
+endif()
+
+# ---------------------------------------------------------------------------
+# 管线基准测试 (uss_bench)
+#
+# 用途: 绕开 adb / Android App, 单独测量「采集 + 编码」的真实吞吐上限。
+#       用于验证采集层改动 (如"采集后立即 ReleaseFrame") 对帧率的影响,
+#       不需要任何网络连接, 因此不受 adb 不稳定的影响。
+#
+# 直接复用生产的 DxgiCapture + NvencEncoder, 不复制业务逻辑,
+# 所以测出来的数字就是真实管线的能力。
+# ---------------------------------------------------------------------------
+if(USS_ENABLE_NVENC)
+    add_executable(uss_bench ${CMAKE_CURRENT_SOURCE_DIR}/../tools/uss_bench.cpp)
+    # uss_bench 直接包含 encoder/nvenc_encoder.h, 而该头文件会 include
+    # <nvEncodeAPI.h>。uss_codec 的 NVENC include 是 PRIVATE 的,
+    # 不会传递给链接方, 因此这里显式补充。
+    target_include_directories(uss_bench PRIVATE
+        ${USS_NVENC_INCLUDE_DIR}
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../protocol")
+    target_link_libraries(uss_bench PRIVATE uss_codec)
+    set_target_properties(uss_bench PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endif()

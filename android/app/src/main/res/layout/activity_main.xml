@@ -15,8 +15,26 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- 覆盖层: 连接状态 + 启动按钮 -->
+    <!--
+        鼠标指针层: PC 端通过 CURSOR_POS 消息上报坐标, 这里叠加绘制。
+        为什么不在 PC 端合成: DXGI 桌面图像不含指针, 若在 PC 端用 GPU 画上去
+        需要每帧全屏 CopyResource (2560x1440 = 14.7MB), 60fps 约 884MB/s
+        显存带宽, 会显著拖慢帧率。放在 Android 端只是一个 32dp 的小 View,
+        代价可忽略。
+        指针形状用系统光标自绘 (见 CursorOverlayView)。
+    -->
+    <com.usbsecondscreen.display.CursorOverlayView
+        android:id="@+id/cursorOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!--
+        覆盖层: 连接状态 + 启动按钮。
+        连接/串流成功后由 MainActivity 自动隐藏 (GONE), 让投屏画面保持全屏干净;
+        断开/未连接/暂停时自动显示, 便于查看状态与手动操作。
+    -->
     <LinearLayout
+        android:id="@+id/statusBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"

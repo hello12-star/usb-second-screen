@@ -52,12 +52,23 @@ bool getF32LE(const uint8_t* data, size_t size, size_t& offset, float& v);
 // ==================== 视频帧 (数据通道) ====================
 // 线格式: [PTS(8B)] [Flags(1B)] [Size(4B)] [Payload(变长)], Total = 13 + Size
 
-// 只编码 13 字节帧头
+// 只编码视频帧头 (无指针信息, cursorX/Y = -1)
 std::vector<uint8_t> encodeVideoFrameHeader(uint64_t pts, uint8_t flags, uint32_t size);
+
+// 编码视频帧头 (含指针坐标)
+std::vector<uint8_t> encodeVideoFrameHeaderEx(uint64_t pts, uint8_t flags, uint32_t size,
+                                             int16_t cursorX, int16_t cursorY,
+                                             uint8_t cursorVisible);
 
 // 编码完整视频帧 (帧头 + payload); payload 可为 nullptr (此时 size 必须为 0)
 std::vector<uint8_t> encodeVideoFrame(uint64_t pts, uint8_t flags,
                                       const uint8_t* payload, uint32_t size);
+
+// 编码完整视频帧 (含指针坐标): 指针与画面同帧, 避免两者时序错位
+std::vector<uint8_t> encodeVideoFrameEx(uint64_t pts, uint8_t flags,
+                                        const uint8_t* payload, uint32_t size,
+                                        int16_t cursorX, int16_t cursorY,
+                                        uint8_t cursorVisible);
 
 // 从字节流起始处解析视频帧头
 bool decodeVideoFrameHeader(const uint8_t* data, size_t size,
@@ -98,6 +109,12 @@ bool decodeStylusEvent(const uint8_t* data, size_t size, protocol::StylusEvent& 
 
 std::vector<uint8_t> encodeScrollEvent(const protocol::ScrollEvent& msg);
 bool decodeScrollEvent(const uint8_t* data, size_t size, protocol::ScrollEvent& out);
+
+// ==================== 鼠标指针位置 ====================
+// DXGI Desktop Duplication 不把指针烘进桌面图像, 由 PC 端上报坐标、
+// Android 端自行叠加绘制 (PC 端零合成开销)。
+std::vector<uint8_t> encodeCursorPos(const protocol::CursorPos& msg);
+bool decodeCursorPos(const uint8_t* data, size_t size, protocol::CursorPos& out);
 
 } // namespace codec
 } // namespace uss

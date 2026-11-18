@@ -368,7 +368,9 @@ bool Session::initCapture(std::string* error) {
     config.outputName = opts_.monitorName;
     config.targetFps = opts_.fps;
     config.detectStatic = true;  // 静态画面跳过编码, 省 GPU 与带宽
+    config.enableCursorOverlay = opts_.cursorOverlay;  // --cursor 开关
     captureConfig_ = config;
+    targetFps_ = opts_.fps;      // 帧率上限保护用 (见主循环)
 
     // Initialize() 内部先 Shutdown(), 可安全用于重建
     const HRESULT hr = capture_.Initialize(captureConfig_);
@@ -695,6 +697,37 @@ bool Session::sendHeartbeat() {
     return sendCtrlFrame(protocol::CtrlMsgType::HEARTBEAT, fullFrame);
 }
 
+// 上报鼠标指针位置 (由 Android 端叠加绘制)。
+// DXGI 的桌面图像不含指针, 因此坐标必须单独传;
+// PC 端不做 GPU 合成, 避免每帧全屏 CopyResource 的显存带宽开销。
+//
+// 【限频】指针消息是"尽力而为"的提示性数据, 不需要 60Hz。
+// 它与触摸事件共用控制通道锁 (controlSendMutex_), 若每帧都发,
+// 频繁点击时会与输入事件抢锁, 阻塞采集主循环 (实测表现为卡顿+闪烁)。
+// 限制到 30Hz, 视觉上仍流畅, 锁竞争减半。
+bool Session::sendCursorPos() {
+    const int64_t now = nowUs();
+    if (now - lastCursorSendUs_ < 33000) {   // 30Hz
+        return true;
+    }
+    lastCursorSendUs_ = now;
+
+    const POINT pos = capture_.GetCursorPos();
+    protocol::CursorPos msg{};
+    msg.x = static_cast<int16_t>(pos.x);
+    msg.y = static_cast<int16_t>(pos.y);
+    msg.visible = capture_.IsCursorVisible() ? 1 : 0;
+    const std::vector<uint8_t> fullFrame = codec::encodeCursorPos(msg);
+    // 走"尽力而为"路径: 发送失败不断链 (指针丢了不影响投屏可用性)
+    const uint8_t* payload = nullptr;
+    uint16_t length = 0;
+    if (!stripCtrlHeader(fullFrame, &payload, &length)) {
+        return false;
+    }
+    return transport_.sendControlMessageBestEffort(protocol::CtrlMsgType::CURSOR_POS,
+                                                  payload, length);
+}
+
 void Session::sendVideoConfig() {
     protocol::VideoConfig config{};
     config.width = videoWidth_;
@@ -845,8 +878,13 @@ int Session::run() {
         }
 
         // ---- 采集一帧 ----
+        const int64_t tAcquireStart = nowUs();
         capture::CapturedFrame frame;
         const capture::CaptureStatus status = capture_.AcquireFrame(kAcquireTimeoutMs, frame);
+        if (status != capture::CaptureStatus::Ok) {
+            profAcquireUs_ += (nowUs() - tAcquireStart);
+            profAcquireCount_++;
+        }
 
         if (status == capture::CaptureStatus::NoFrame) {
             continue;  // 超时无新帧, 回到循环检查标志
@@ -916,12 +954,61 @@ int Session::run() {
             continue;
         }
 
+        // ---- 鼠标指针已并入视频帧头, 无需单独发送 ----
+        // (原 CURSOR_POS 控制通道方案已废弃: 控制/视频两条 TCP 无时序保证,
+        //  指针会滞后画面数帧; 且它与触摸事件抢 controlSendMutex_, 频繁点击时卡顿)
+
+        // ---- 帧率上限保护 (放在编码之前, 跳过整帧不做无用功) ----
+        //
+        // 为什么需要: 采集层在 120Hz 虚拟屏上能跑到 86fps, 而平板端
+        // MediaCodec 解码 + 屏幕刷新锁在 60fps。多出的帧会在平板输入队列
+        // 堆积并溢出 -> 丢 P 帧 -> H.265 参考链断裂 -> 持续花屏。
+        //
+        // ===== 为什么用"目标时刻表"而不是"距上次发送的间隔" =====
+        // 帧从 120Hz 屏过来, 间隔是 8.3ms (离散到达)。若用"距上次实际发送
+        // 不足 16.6ms 就丢", 会产生混叠:
+        //     t=0    accept (lastSent=5.2 因为编码耗时)
+        //     t=8.3  3.1 < 16.6 丢
+        //     t=16.6 11.4 < 16.6 丢
+        //     t=24.9 19.7 >= 16.6 accept  ← 每 3 帧才收 1 帧 = 40fps
+        // 实测正是如此 (目标 60 实测 34-40)。
+        //
+        // 现在改为维护"下一帧应发时刻" nextDueUs_, 按固定步长推进:
+        //     t=0    >= 0    accept, nextDue=16.6
+        //     t=8.3  < 16.6  丢
+        //     t=16.6 >= 16.6 accept, nextDue=33.2   ← 每 2 帧收 1 帧 = 60fps ✓
+        // 时刻表不会因编码耗时累积漂移, 因此稳定输出目标帧率。
+        // ---- 帧率上限保护: 时间槽方案 ----
+        //
+        // 平板端解码 + 屏幕刷新锁在 60fps。采集层在 120Hz 虚拟屏上能跑 86fps,
+        // 多出的帧会导致平板输入队列溢出, 丢 P 帧 -> H.265 参考链断裂 -> 花屏。
+        //
+        // ===== 为什么不能用"距上次发送间隔"或"发送完成时刻推进" =====
+        // 若用 nextDue = 发送完成时刻 + 16.6ms, 而发送完成时刻含编码耗时 (5.5ms),
+        // nextDue 会被不断后推, 实际间隔变成 16.6 + 5.5 = 22ms (45fps) 甚至更多,
+        // 实测卡在 35-40fps。
+        //
+        // ===== 时间槽: 每 16.6ms 一个固定槽, 每槽只发一帧 =====
+        // slot = nowUs / interval, 与编码耗时/采集抖动完全无关,
+        // 稳定输出 targetFps, 且不产生突发。
+        {
+            const int64_t minIntervalUs = 1000000LL / static_cast<int64_t>(targetFps_);
+            const int64_t slot = nowUs() / minIntervalUs;
+            if (slot == lastEmitSlot_) {
+                capture_.ReleaseFrame();
+                ++statsRateLimited_;
+                continue;
+            }
+            lastEmitSlot_ = slot;
+        }
+
         // ---- 编码 ----
         // 若对端请求了 IDR, 补发一次 SPS/PPS 配置帧 (解码器初始化所需)
         if (requestConfigFrameOnIdr_.exchange(false)) {
             sendEncoderConfigFrame();
         }
         const bool wantIdr = forceIdr_.exchange(false);
+        const int64_t tEncodeStart = nowUs();
         encoder::EncodedPacket packet;
         if (!encoder_.Encode(frame.texture, static_cast<uint64_t>(frame.ptsUs), wantIdr,
                              packet)) {
@@ -942,11 +1029,22 @@ int Session::run() {
             continue;
         }
         encodeFailures = 0;
+        profEncodeUs_ += (nowUs() - tEncodeStart);
+        profEncodeCount_++;
 
         // ---- 发送视频帧 (packet.flags 已是 FrameFlag, 直接透传) ----
-        const bool sent =
-            transport_.sendVideoFrame(packet.ptsUs, packet.flags, packet.data.data(),
-                                      static_cast<uint32_t>(packet.data.size()));
+        // 指针坐标随视频帧一起发送, 保证指针位置与画面内容严格同帧。
+        const int64_t tSendStart = nowUs();
+        const POINT cursorPos = capture_.GetCursorPos();
+        const bool cursorVis = capture_.IsCursorVisible();
+        const bool sent = transport_.sendVideoFrameEx(
+            packet.ptsUs, packet.flags, packet.data.data(),
+            static_cast<uint32_t>(packet.data.size()),
+            static_cast<int16_t>(cursorPos.x), static_cast<int16_t>(cursorPos.y),
+            cursorVis ? 1 : 0);
+        profSendUs_ += (nowUs() - tSendStart);
+        profSendCount_++;
+        // (帧率上限由上方的时间槽控制, 发送后无需推进任何时刻表)
 
         // 发送成功与否都必须释放采集帧 (Desktop Duplication API 要求)
         capture_.ReleaseFrame();
@@ -1013,6 +1111,26 @@ void Session::logStats(int64_t nowUsValue) {
             static_cast<unsigned long long>(statsSkipped_),
             static_cast<unsigned long long>(inputEventCount_.load()),
             encoder_.IsInitialized() ? "正常" : "未初始化", linkUp_.load() ? "正常" : "断开");
+
+    // 分段耗时 (本次统计窗口内的平均值), 用于定位帧率瓶颈
+    {
+        const double acqAvg = profAcquireCount_ ? (profAcquireUs_ / 1000.0 / profAcquireCount_) : 0.0;
+        const double encAvg = profEncodeCount_ ? (profEncodeUs_ / 1000.0 / profEncodeCount_) : 0.0;
+        const double sndAvg = profSendCount_ ? (profSendUs_ / 1000.0 / profSendCount_) : 0.0;
+        LogInfo("  耗时: 采集等待 %.1fms(n=%llu), 编码 %.2fms(n=%llu), 发送 %.2fms(n=%llu), "
+                "采集层丢帧 %llu, 上层限速丢帧 %llu",
+                acqAvg, static_cast<unsigned long long>(profAcquireCount_), encAvg,
+                static_cast<unsigned long long>(profEncodeCount_), sndAvg,
+                static_cast<unsigned long long>(profSendCount_),
+                static_cast<unsigned long long>(capture_.GetThrottleDropCount()),
+                static_cast<unsigned long long>(statsRateLimited_));
+    }
+    profAcquireUs_ = 0;
+    profAcquireCount_ = 0;
+    profEncodeUs_ = 0;
+    profEncodeCount_ = 0;
+    profSendUs_ = 0;
+    profSendCount_ = 0;
 
     statsFrames_ = 0;
     statsSkipped_ = 0;

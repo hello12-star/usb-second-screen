@@ -20,10 +20,12 @@ import android.view.Window
 import android.view.WindowManager
 import com.usbsecondscreen.R
 import com.usbsecondscreen.decoder.VideoDecoder
+import com.usbsecondscreen.display.CursorOverlayView
 import com.usbsecondscreen.display.VideoSurfaceView
 import com.usbsecondscreen.input.TouchCollector
 import com.usbsecondscreen.usb.AdbConnection
 import com.usbsecondscreen.usb.CtrlMsgType
+import com.usbsecondscreen.usb.CursorPos
 import com.usbsecondscreen.usb.HandshakeRequest
 import com.usbsecondscreen.usb.HandshakeResponse
 import com.usbsecondscreen.usb.Heartbeat
@@ -109,6 +111,9 @@ class ScreenService : Service() {
     /** 当前显示视图 (用于获取宽高/旋转) */
     private var displayView: VideoSurfaceView? = null
 
+    /** 鼠标指针叠加层 (由 CURSOR_POS 消息驱动) */
+    private var cursorOverlay: CursorOverlayView? = null
+
     /** Windows 下发的视频配置 (CONFIG_VIDEO / HANDSHAKE_REQUEST) */
     @Volatile
     private var videoWidth = 0
@@ -190,10 +195,17 @@ class ScreenService : Service() {
         view.listener = displayListener
     }
 
+    /** 绑定鼠标指针叠加层 (由 CURSOR_POS 消息驱动绘制) */
+    fun attachCursorOverlay(view: CursorOverlayView) {
+        cursorOverlay = view
+        view.setVideoSize(videoWidth, videoHeight)
+    }
+
     /** 解绑显示层 (Activity 销毁前调用) */
     fun detachDisplay() {
         displayView?.listener = null
         displayView = null
+        cursorOverlay = null
         synchronized(decoderLock) {
             surface = null
             surfaceIdentity = 0
@@ -255,6 +267,19 @@ class ScreenService : Service() {
             decoder.feedFrame(pts, flags, data)
             if (state == State.CONNECTED) {
                 postState(State.STREAMING, getString(R.string.status_streaming))
+            }
+        }
+
+        /**
+         * 鼠标指针坐标 (随视频帧头到达, 与画面严格同帧)。
+         *
+         * 本回调在视频读线程上, 必须 post 到 UI 线程绘制。
+         * 早期走独立控制通道: 两条 TCP 无时序保证, 指针会滞后画面数帧而错位。
+         */
+        override fun onCursorPos(x: Int, y: Int, visible: Boolean) {
+            cursorOverlay?.post {
+                cursorOverlay?.setVideoSize(videoWidth, videoHeight)
+                cursorOverlay?.updateCursor(x, y, visible)
             }
         }
 
@@ -387,6 +412,15 @@ class ScreenService : Service() {
         override fun onKeyFrameLost() {
             // 丢关键帧: 向 PC 请求 IDR
             adb.sendFrame(ProtocolCodec.encodeRequestIdr())
+        }
+
+        // 丢帧统计: 低频输出 (每 600 帧约 10 秒), 仅用于异常排查,
+        // 不参与任何业务逻辑。
+        private var statTick = 0L
+        override fun onFrameRendered(ptsUs: Long) {
+            if (++statTick % 600L == 0L) {
+                decoder.logDropStats()
+            }
         }
 
         override fun onDecoderError(error: Exception) {

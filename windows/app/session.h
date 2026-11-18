@@ -113,10 +113,17 @@ enum class CodecPreference : uint8_t {
 struct SessionOptions {
     std::wstring monitorName;         // 采集目标显示器设备名 (如 \\.\DISPLAY47); 空 = 主显示器
     uint32_t fps = 60;                // 目标帧率
-    uint32_t bitrateBps = 8000000;    // CBR 目标码率 (bps)
-    uint32_t gopLength = 120;         // IDR 间隔 (帧数)
-    uint32_t presetLevel = 2;         // NVENC 预设 1..4 (1 最快 ... 4 最清晰)
+    // 以下默认值为实测调优结果 (2560x1440 @60fps 场景):
+    //   40Mbps: 光标/文字的细节在编码后仍清晰 (20M 时高动态内容易块效应)
+    //   P1    : 编码最快, 为高负载留余量 (P2 单帧耗时约 +40%)
+    //   GOP30 : 关键帧更密, 丢包/拖动窗口造成的残影最多持续 0.5 秒
+    uint32_t bitrateBps = 40000000;   // CBR 目标码率 (bps)
+    uint32_t gopLength = 30;          // IDR 间隔 (帧数)
+    uint32_t presetLevel = 1;         // NVENC 预设 1..4 (1 最快 ... 4 最清晰)
     CodecPreference codec = CodecPreference::Auto;
+    // 把鼠标指针合成进视频帧。开启后光标与画面严格同帧, 不会出现
+    // "叠加层与视频不同步"导致的闪烁/错位。
+    bool cursorOverlay = true;
 };
 
 // ==================== 会话 ====================
@@ -164,6 +171,11 @@ private:
     // ---- 发送 ----
     bool sendCtrlFrame(protocol::CtrlMsgType type, const std::vector<uint8_t>& fullFrame);
     bool sendHeartbeat();
+
+    // 上报鼠标指针位置/可见性 (DXGI 图像不含指针, Android 端叠加绘制)
+    bool sendCursorPos();
+    // 上次发送指针消息的时刻 (us), 用于限频到 30Hz (减少控制通道锁竞争)
+    int64_t lastCursorSendUs_ = 0;
     void sendVideoConfig();
     bool sendEncoderConfigFrame();
 
@@ -233,6 +245,21 @@ private:
     uint64_t statsIdr_ = 0;         // 累计 IDR 帧数
     uint64_t statsTotalFrames_ = 0; // 累计发送帧数
     int64_t statsWindowStartUs_ = 0;
+
+    // ---- 帧率上限保护 (见主循环注释) ----
+    // 采集层在 120Hz 屏上可跑 86fps, 但平板解码+刷新锁在 60fps,
+    // 多出的帧会导致平板输入队列溢出, 丢 P 帧 -> H.265 参考链断裂 -> 花屏。
+    uint32_t targetFps_ = 60;        // 目标帧率 (来自 --fps)
+    int64_t lastEmitSlot_ = -1;      // 上一帧所在的时间槽 (slot = nowUs/interval)
+    uint64_t statsRateLimited_ = 0;  // 被帧率上限丢弃的帧数 (诊断)
+
+    // ---- 分段耗时剖析 (定位帧率瓶颈; 仅主线程写) ----
+    int64_t profAcquireUs_ = 0;      // 采集等待累计 (us)
+    uint64_t profAcquireCount_ = 0;
+    int64_t profEncodeUs_ = 0;       // 编码累计 (us)
+    uint64_t profEncodeCount_ = 0;
+    int64_t profSendUs_ = 0;         // 发送累计 (us)
+    uint64_t profSendCount_ = 0;
     std::atomic<uint64_t> inputEventCount_{0};  // 输入类控制消息计数 (worker 线程写)
 
     // ---- 输入注入 (Win32 要求注入与 Initialize 同线程 -> 只在主线程调用) ----

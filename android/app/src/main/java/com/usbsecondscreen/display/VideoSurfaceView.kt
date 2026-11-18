@@ -143,9 +143,13 @@ class VideoSurfaceView @JvmOverloads constructor(
                 or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             )
-        // fullSensor: 跟随传感器自动横竖屏 (ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR, API 9+)
+        // 锁定单一横屏方向 (非 fullSensor)。
+        // 为什么不用 fullSensor: 虚拟屏已经是固定横屏 (2560x1440 orient=0),
+        // 若 Activity 跟随传感器翻转, Surface 会反复重建、display.rotation 抖动
+        // (实测 270→0→270→180→270), 导致解码器反复 stop/start、配置帧被丢、黑屏数秒。
+        // 锁定后 display.rotation 恒为 90, 画面方向稳定。
         (context as? Activity)?.requestedOrientation =
-            ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
     }
 
     // ==================== 旋转检测 ====================

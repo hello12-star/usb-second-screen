@@ -79,7 +79,7 @@ struct NvencConfig {
     uint32_t gopLength = 120;        // IDR 间隔 (帧数)
     uint32_t presetLevel = 2;        // 1..4 -> NV_ENC_PRESET_P1..P4 (1 最快, 4 最清晰)
     NvencCodec codec = NvencCodec::H265;
-    uint32_t vbvFrameCount = 1;      // VBV 缓冲 = N 帧, 低延迟取 1
+    uint32_t vbvFrameCount = 2;      // VBV 缓冲 = N 帧
 };
 
 // 编码输出包 (Annex-B 码流, 可直接放入协议 VideoFrameHeader.payload)

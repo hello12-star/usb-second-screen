@@ -15,11 +15,16 @@
 #include "dxgi_capture.h"
 
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <utility>
+
+#include <d3dcompiler.h>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "dxguid.lib")
+#pragma comment(lib, "d3dcompiler.lib")
 
 namespace uss {
 namespace capture {
@@ -46,6 +51,524 @@ const D3D_FEATURE_LEVEL kFeatureLevels[] = {
 };
 
 } // namespace
+
+// ==================== 光标合成 ====================
+//
+// 把鼠标指针画进采集纹理, 让它与画面严格同帧。
+// 为什么不用 Android overlay: overlay 是独立 View, 与 SurfaceView 刷新时机
+// 不同 -> 错位、滞后、闪烁, 长按时还会出现"两个不同大小的光标"。
+namespace {
+
+const char kCursorShaderSrc[] = R"(
+cbuffer Xform : register(b0)
+{
+    float4 xform;   // xy = 缩放, zw = 偏移 (单位矩形 -> 裁剪空间)
+};
+
+struct VSOut
+{
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VSOut VSMain(float4 pos : POSITION, float2 uv : TEXCOORD0)
+{
+    VSOut o;
+    o.pos = float4(pos.x * xform.x + xform.z,
+                   pos.y * xform.y + xform.w,
+                   0.0f, 1.0f);
+    o.uv = uv;
+    return o;
+}
+
+Texture2D    cursorTex : register(t0);
+SamplerState cursorSmp : register(s0);
+
+float4 PSMain(VSOut i) : SV_TARGET
+{
+    // GetFramePointerShape 返回的 BGRA 是非预乘 alpha,
+    // 这里转成预乘, 配合 (ONE, INV_SRC_ALPHA) 混合避免黑边
+    float4 c = cursorTex.Sample(cursorSmp, i.uv);
+    return float4(c.rgb * c.a, c.a);
+}
+)";
+
+struct CursorVert {
+    float x, y;
+    float u, v;
+};
+
+// 单位矩形的两个三角形
+const CursorVert kCursorQuad[6] = {
+    {0.0f, 0.0f, 0.0f, 0.0f},
+    {1.0f, 0.0f, 1.0f, 0.0f},
+    {0.0f, 1.0f, 0.0f, 1.0f},
+    {1.0f, 0.0f, 1.0f, 0.0f},
+    {1.0f, 1.0f, 1.0f, 1.0f},
+    {0.0f, 1.0f, 0.0f, 1.0f},
+};
+
+} // namespace
+
+HRESULT DxgiCapture::EnsureCursorPipeline(uint32_t width, uint32_t height)
+{
+    if (m_cursorPipelineReady && m_copyRTV) {
+        return S_OK;
+    }
+    if (!m_copyTexture || width == 0 || height == 0) {
+        return E_FAIL;
+    }
+
+    ReleaseCursorPipeline();
+
+    // m_copyTexture 的渲染目标 (复用同一张纹理, 无额外全屏拷贝)
+    if (FAILED(m_device->CreateRenderTargetView(
+            m_copyTexture.Get(), nullptr, m_copyRTV.ReleaseAndGetAddressOf()))) {
+        return E_FAIL;
+    }
+
+    ComPtr<ID3DBlob> vsBlob;
+    ComPtr<ID3DBlob> psBlob;
+    if (FAILED(::D3DCompile(kCursorShaderSrc, sizeof(kCursorShaderSrc) - 1,
+                            "cursor", nullptr, nullptr, "VSMain", "vs_4_0",
+                            0, 0, vsBlob.GetAddressOf(), nullptr))) {
+        return E_FAIL;
+    }
+    if (FAILED(::D3DCompile(kCursorShaderSrc, sizeof(kCursorShaderSrc) - 1,
+                            "cursor", nullptr, nullptr, "PSMain", "ps_4_0",
+                            0, 0, psBlob.GetAddressOf(), nullptr))) {
+        return E_FAIL;
+    }
+
+    if (FAILED(m_device->CreateVertexShader(vsBlob->GetBufferPointer(),
+                                            vsBlob->GetBufferSize(), nullptr,
+                                            m_cursorVS.ReleaseAndGetAddressOf()))) {
+        return E_FAIL;
+    }
+    if (FAILED(m_device->CreatePixelShader(psBlob->GetBufferPointer(),
+                                           psBlob->GetBufferSize(), nullptr,
+                                           m_cursorPS.ReleaseAndGetAddressOf()))) {
+        return E_FAIL;
+    }
+
+    const D3D11_INPUT_ELEMENT_DESC layout[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    };
+    if (FAILED(m_device->CreateInputLayout(layout, 2, vsBlob->GetBufferPointer(),
+                                           vsBlob->GetBufferSize(),
+                                           m_cursorLayout.ReleaseAndGetAddressOf()))) {
+        return E_FAIL;
+    }
+
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof(kCursorQuad);
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = kCursorQuad;
+    if (FAILED(m_device->CreateBuffer(&bd, &init, m_cursorVB.ReleaseAndGetAddressOf()))) {
+        return E_FAIL;
+    }
+
+    bd = {};
+    bd.ByteWidth = sizeof(float) * 4;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(m_device->CreateBuffer(&bd, nullptr, m_cursorCB.ReleaseAndGetAddressOf()))) {
+        return E_FAIL;
+    }
+
+    // 预乘 alpha 混合
+    D3D11_BLEND_DESC blendDesc{};
+    blendDesc.RenderTarget[0].BlendEnable = TRUE;
+    blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+    blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(m_device->CreateBlendState(&blendDesc, m_cursorBlend.ReleaseAndGetAddressOf()))) {
+        return E_FAIL;
+    }
+
+    D3D11_SAMPLER_DESC smpDesc{};
+    smpDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    smpDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    smpDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    smpDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    smpDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    smpDesc.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(m_device->CreateSamplerState(&smpDesc, m_cursorSampler.ReleaseAndGetAddressOf()))) {
+        return E_FAIL;
+    }
+
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.ScissorEnable = FALSE;
+    rd.DepthClipEnable = FALSE;   // 光标可部分移出屏幕边缘
+    if (FAILED(m_device->CreateRasterizerState(&rd, m_cursorRaster.ReleaseAndGetAddressOf()))) {
+        return E_FAIL;
+    }
+
+    m_cursorPipelineReady = true;
+    return S_OK;
+}
+
+void DxgiCapture::UploadCursorBGRA(const std::vector<uint8_t>& bgra,
+                                   uint32_t outW, uint32_t outH)
+{
+    if (bgra.empty() || outW == 0 || outH == 0) {
+        return;
+    }
+    if (!m_cursorTex || m_cursorTexW != outW || m_cursorTexH != outH) {
+        m_cursorTex.Reset();
+        m_cursorSRV.Reset();
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = outW;
+        td.Height = outH;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DYNAMIC;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(m_device->CreateTexture2D(&td, nullptr,
+                                             m_cursorTex.ReleaseAndGetAddressOf()))) {
+            return;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MipLevels = 1;
+        if (FAILED(m_device->CreateShaderResourceView(
+                m_cursorTex.Get(), &sv, m_cursorSRV.ReleaseAndGetAddressOf()))) {
+            return;
+        }
+        m_cursorTexW = outW;
+        m_cursorTexH = outH;
+    }
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(m_context->Map(m_cursorTex.Get(), 0, D3D11_MAP_WRITE_DISCARD,
+                                 0, &mapped))) {
+        for (uint32_t y = 0; y < outH; ++y) {
+            std::memcpy(static_cast<uint8_t*>(mapped.pData) +
+                            static_cast<size_t>(y) * mapped.RowPitch,
+                        bgra.data() + static_cast<size_t>(y) * outW * 4,
+                        static_cast<size_t>(outW) * 4);
+        }
+        m_context->Unmap(m_cursorTex.Get(), 0);
+    }
+}
+
+void DxgiCapture::UpdateCursorTexture(const DXGI_OUTDUPL_FRAME_INFO& info)
+{
+    (void)info;
+
+    // 用 GDI 的"两遍绘制法"获取光标位图, 不再解析 DXGI 的 AND/XOR 掩码。
+    //
+    // 为什么: 箭头光标是 COLOR 类型(可用), 但 I-beam(文本输入竖条) 是
+    // MONOCHROME 类型。手写掩码解析在透明区域会误判为黑色 ->
+    // 光标周围出现一个黑框 (实测)。而 VDD 等驱动的掩码布局未必完全遵循
+    // MSDN 约定(Height 是否双倍等), 硬解析风险高。
+    //
+    // 两遍法原理: 把同一光标分别画到"全白背景"和"全黑背景"上, 逐像素比较:
+    //   两次结果相同 -> 该像素不透明, 取其颜色
+    //   两次结果不同 -> 该像素透明 (背景色透出)
+    // 对单色/彩色/掩码光标都成立, 且完全不需要理解掩码字节布局。
+    CURSORINFO ci{};
+    ci.cbSize = sizeof(ci);
+    if (!::GetCursorInfo(&ci) || !(ci.flags & CURSOR_SHOWING) ||
+        ci.hCursor == nullptr) {
+        m_sysCursorValid = false;
+        return;
+    }
+    m_sysCursorValid = true;
+
+    // 形状未变 (同一光标句柄) 则复用已有纹理, 避免每帧重建导致闪烁
+    if (ci.hCursor == m_lastHCursor && m_cursorSRV) {
+        return;
+    }
+    m_lastHCursor = ci.hCursor;
+
+    // 取光标的**真实尺寸与热点**。
+    // SM_CXCURSOR 只是系统建议尺寸, 用户设置大光标/自定义光标时与实际位图
+    // 不一致; 热点 (hotspot) 决定"指针定位点相对左上车偏移", 不处理会让
+    // 光标整体偏移 (实测偏差 3~8px)。
+    int cx = 0;
+    int cy = 0;
+    int hotX = 0;
+    int hotY = 0;
+    ICONINFO ii{};
+    if (::GetIconInfo(ci.hCursor, &ii)) {
+        BITMAP bm{};
+        if (ii.hbmMask != nullptr &&
+            ::GetObject(ii.hbmMask, sizeof(bm), &bm) == sizeof(bm)) {
+            cx = bm.bmWidth;
+            cy = bm.bmHeight;
+            if (ii.hbmColor == nullptr) {
+                cy /= 2;   // 单色光标: 掩码高度是实际高度的 2 倍
+            }
+        }
+        hotX = static_cast<int>(ii.xHotspot);
+        hotY = static_cast<int>(ii.yHotspot);
+    }
+    if (cx <= 0 || cy <= 0) {
+        cx = ::GetSystemMetrics(SM_CXCURSOR);
+        cy = ::GetSystemMetrics(SM_CYCURSOR);
+        hotX = 0;
+        hotY = 0;
+    }
+    if (cx <= 0 || cy <= 0 || cx > 256 || cy > 256) {
+        if (ii.hbmMask != nullptr) {
+            ::DeleteObject(ii.hbmMask);
+        }
+        if (ii.hbmColor != nullptr) {
+            ::DeleteObject(ii.hbmColor);
+        }
+        return;
+    }
+    m_cursorHotX = hotX;
+    m_cursorHotY = hotY;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = cx;
+    bmi.bmiHeader.biHeight = -cy;   // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    const size_t pixCount = static_cast<size_t>(cx) * cy;
+    std::vector<uint8_t> bgra(pixCount * 4, 0);   // 默认全透明
+
+    HDC hdc = ::CreateCompatibleDC(nullptr);
+    size_t opaqueCount = 0;
+    if (hdc != nullptr) {
+        // 1) 彩色位图: 提供 RGB 与"可能有效"的 alpha
+        bool hasColorBits = false;
+        if (ii.hbmColor != nullptr) {
+            if (::GetDIBits(hdc, ii.hbmColor, 0, static_cast<UINT>(cy),
+                            bgra.data(), &bmi, DIB_RGB_COLORS) != 0) {
+                hasColorBits = true;
+            }
+        }
+
+        // 判断彩色位图的 alpha 是否可信。
+        // 实测: 箭头/I-beam 等系统光标的 hbmColor alpha 全为 0,
+        // 此时它的 RGB 也不可靠 (I-beam 的 RGB 是白色, 而屏幕上应为黑色)。
+        bool colorAlphaUsable = false;
+        if (hasColorBits) {
+            size_t withAlpha = 0;
+            for (size_t i = 0; i < pixCount; ++i) {
+                if (bgra[i * 4 + 3] > 8) {
+                    ++withAlpha;
+                }
+            }
+            colorAlphaUsable = withAlpha > pixCount / 100;   // 至少 1%
+        }
+
+        // 2) 掩码: 提供透明度 (AND) 与单色光标的黑白 (XOR)
+        if (ii.hbmMask != nullptr) {
+            BITMAPINFO maskBmi = bmi;
+            maskBmi.bmiHeader.biHeight = -cy * 2;
+            std::vector<uint8_t> maskBits(pixCount * 2 * 4, 0);
+            if (::GetDIBits(hdc, ii.hbmMask, 0, static_cast<UINT>(cy) * 2,
+                            maskBits.data(), &maskBmi, DIB_RGB_COLORS) != 0) {
+                for (int y = 0; y < cy; ++y) {
+                    for (int x = 0; x < cx; ++x) {
+                        const size_t ai = (static_cast<size_t>(y) * cx + x) * 4;
+                        const size_t xi = (static_cast<size_t>(cy + y) * cx + x) * 4;
+                        const bool andBit = maskBits[ai] > 128;
+                        const bool xorBit = maskBits[xi] > 128;
+                        const size_t o = (static_cast<size_t>(y) * cx + x) * 4;
+
+                        if (colorAlphaUsable) {
+                            // alpha 可信: 直接用彩色位图, 只补一次掩码透明度
+                            if (bgra[o + 3] < 8) {
+                                bgra[o + 3] = andBit ? 0 : 255;
+                            }
+                        } else {
+                            // alpha 不可信: 完全按 AND/XOR 语义重建
+                            //   AND=1 XOR=0 -> 透明 (保留屏幕)
+                            //   AND=0 XOR=0 -> 黑
+                            //   AND=0 XOR=1 -> 白
+                            //   AND=1 XOR=1 -> 反色 (近似黑)
+                            uint8_t v = 0;
+                            uint8_t al = 0;
+                            if (!andBit && !xorBit) {
+                                v = 0;
+                                al = 255;
+                            } else if (!andBit && xorBit) {
+                                v = 255;
+                                al = 255;
+                            } else if (andBit && !xorBit) {
+                                al = 0;
+                            } else {
+                                v = 0;
+                                al = 255;
+                            }
+                            bgra[o + 0] = v;
+                            bgra[o + 1] = v;
+                            bgra[o + 2] = v;
+                            bgra[o + 3] = al;
+                        }
+
+                        if (bgra[o + 3] > 8) {
+                            ++opaqueCount;
+                        }
+                    }
+                }
+            }
+        }
+        ::DeleteDC(hdc);
+    }
+
+    // 【保底回退】若上面两种来源都拿不到任何不透明像素, 用 DrawIconEx 画到
+    // 白底, 把"非白"像素认定为光标内容。
+    //
+    // 实测: I-beam(文本输入竖条) 的 hbmColor alpha 全 0, 且掩码无法给出有效
+    // 透明度 -> 前两步得到 0 个不透明像素, 光标完全不可见。
+    // 画在白底上时 I-beam 显示为黑线, 与白色背景有明显差异, 可稳定识别。
+    if (opaqueCount == 0) {
+        void* bits = nullptr;
+        HDC fbDc = ::CreateCompatibleDC(nullptr);
+        if (fbDc != nullptr) {
+            HBITMAP fbBm = ::CreateDIBSection(fbDc, &bmi, DIB_RGB_COLORS, &bits,
+                                              nullptr, 0);
+            if (fbBm != nullptr && bits != nullptr) {
+                HGDIOBJ oldObj = ::SelectObject(fbDc, fbBm);
+                std::memset(bits, 0xFF, pixCount * 4);   // 全白底
+                ::DrawIconEx(fbDc, 0, 0, ci.hCursor, cx, cy, 0, nullptr, DI_NORMAL);
+                ::SelectObject(fbDc, oldObj);
+
+                const uint8_t* src = static_cast<const uint8_t*>(bits);
+                for (size_t i = 0; i < pixCount; ++i) {
+                    const uint8_t bb = src[i * 4 + 0];
+                    const uint8_t gg = src[i * 4 + 1];
+                    const uint8_t rr = src[i * 4 + 2];
+                    // 与纯白差异明显 -> 光标像素
+                    if (rr < 245 || gg < 245 || bb < 245) {
+                        bgra[i * 4 + 0] = bb;
+                        bgra[i * 4 + 1] = gg;
+                        bgra[i * 4 + 2] = rr;
+                        bgra[i * 4 + 3] = 255;
+                        ++opaqueCount;
+                    } else {
+                        bgra[i * 4 + 0] = 0;
+                        bgra[i * 4 + 1] = 0;
+                        bgra[i * 4 + 2] = 0;
+                        bgra[i * 4 + 3] = 0;
+                    }
+                }
+                ::DeleteObject(fbBm);
+            }
+            ::DeleteDC(fbDc);
+        }
+    }
+
+    if (ii.hbmMask != nullptr) {
+        ::DeleteObject(ii.hbmMask);
+    }
+    if (ii.hbmColor != nullptr) {
+        ::DeleteObject(ii.hbmColor);
+    }
+
+    UploadCursorBGRA(bgra, static_cast<uint32_t>(cx), static_cast<uint32_t>(cy));
+}
+
+void DxgiCapture::RenderCursorOnCopy(uint32_t width, uint32_t height,
+                                     int32_t x, int32_t y)
+{
+    if (!m_cursorPipelineReady || !m_copyRTV || !m_cursorSRV ||
+        m_cursorTexW == 0 || m_cursorTexH == 0) {
+        return;
+    }
+
+    // 单位矩形 -> 光标像素矩形 -> 裁剪空间
+    const float sx = (static_cast<float>(m_cursorTexW) / static_cast<float>(width)) * 2.0f;
+    const float sy = -(static_cast<float>(m_cursorTexH) / static_cast<float>(height)) * 2.0f;
+    const float ox = (static_cast<float>(x) / static_cast<float>(width)) * 2.0f - 1.0f;
+    const float oy = 1.0f - (static_cast<float>(y) / static_cast<float>(height)) * 2.0f;
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(m_context->Map(m_cursorCB.Get(), 0, D3D11_MAP_WRITE_DISCARD,
+                              0, &mapped))) {
+        return;
+    }
+    float* cb = static_cast<float*>(mapped.pData);
+    cb[0] = sx;
+    cb[1] = sy;
+    cb[2] = ox;
+    cb[3] = oy;
+    m_context->Unmap(m_cursorCB.Get(), 0);
+
+    ID3D11RenderTargetView* rtv = m_copyRTV.Get();
+    m_context->OMSetRenderTargets(1, &rtv, nullptr);
+
+    D3D11_VIEWPORT vp{};
+    vp.Width = static_cast<float>(width);
+    vp.Height = static_cast<float>(height);
+    vp.MinDepth = 0.0f;
+    vp.MaxDepth = 1.0f;
+    m_context->RSSetViewports(1, &vp);
+    m_context->RSSetState(m_cursorRaster.Get());
+
+    const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    m_context->OMSetBlendState(m_cursorBlend.Get(), blendFactor, 0xFFFFFFFF);
+
+    m_context->IASetInputLayout(m_cursorLayout.Get());
+    UINT stride = sizeof(CursorVert);
+    UINT offset = 0;
+    ID3D11Buffer* vb = m_cursorVB.Get();
+    m_context->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+    m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+    m_context->VSSetShader(m_cursorVS.Get(), nullptr, 0);
+    ID3D11Buffer* cbBuf = m_cursorCB.Get();
+    m_context->VSSetConstantBuffers(0, 1, &cbBuf);
+    m_context->PSSetShader(m_cursorPS.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* srv = m_cursorSRV.Get();
+    m_context->PSSetShaderResources(0, 1, &srv);
+    ID3D11SamplerState* smp = m_cursorSampler.Get();
+    m_context->PSSetSamplers(0, 1, &smp);
+
+    m_context->Draw(6, 0);
+
+    // 解绑, 避免与后续 CopyResource / NVENC 冲突
+    ID3D11RenderTargetView* nullRTV = nullptr;
+    m_context->OMSetRenderTargets(1, &nullRTV, nullptr);
+    ID3D11ShaderResourceView* nullSRV = nullptr;
+    m_context->PSSetShaderResources(0, 1, &nullSRV);
+    m_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+}
+
+void DxgiCapture::ReleaseCursorPipeline()
+{
+    m_cursorPipelineReady = false;
+    m_copyRTV.Reset();
+    m_cursorVS.Reset();
+    m_cursorPS.Reset();
+    m_cursorVB.Reset();
+    m_cursorCB.Reset();
+    m_cursorLayout.Reset();
+    m_cursorBlend.Reset();
+    m_cursorSampler.Reset();
+    m_cursorRaster.Reset();
+    m_cursorTex.Reset();
+    m_cursorSRV.Reset();
+    m_cursorTexW = 0;
+    m_cursorTexH = 0;
+    m_lastHCursor = nullptr;   // 强制下次重新渲染光标位图
+    m_sysCursorValid = false;
+    m_hasDrawPos = false;
+    m_cursorHotX = 0;
+    m_cursorHotY = 0;
+}
 
 DxgiCapture::DxgiCapture() = default;
 
@@ -241,7 +764,7 @@ HRESULT DxgiCapture::Initialize(const CaptureConfig& config)
         m_config.targetFps = 60;
     }
     m_frameIntervalUs = 1000000LL / m_config.targetFps;
-    m_nextDueUs = 0;
+    m_lastSentWallUs = 0;
     m_hasPresentTime = false;
     m_lastPresentQpc = 0;
 
@@ -264,6 +787,36 @@ HRESULT DxgiCapture::Initialize(const CaptureConfig& config)
         return hr;
     }
 
+    // ---- 用实际采集纹理校正尺寸 ----
+    //
+    // LocateTargetOutput 用 DXGI_OUTPUT_DESC::DesktopCoordinates 计算尺寸, 那是
+    // **逻辑(DPI 缩放后)坐标**。而 DuplicateOutput 返回的纹理是**物理像素**。
+    // 显示器设了 125% 缩放时两者不一致 (实测逻辑 2048x1152, 物理 2560x1440),
+    // 导致编码器按 2048x1152 初始化后, 每一帧都因尺寸不匹配被拒绝 (0 帧编码),
+    // 上层还会反复触发"分辨率变化 -> 重建管线"。
+    //
+    // 这里抓一帧读纹理真实尺寸来覆盖。抓不到就保持原值 (不阻断初始化)。
+    {
+        DXGI_OUTDUPL_FRAME_INFO probeInfo{};
+        ComPtr<IDXGIResource> probeResource;
+        if (SUCCEEDED(m_duplication->AcquireNextFrame(500, &probeInfo,
+                                                      probeResource.GetAddressOf())) &&
+            probeResource) {
+            ComPtr<ID3D11Texture2D> probeTexture;
+            if (SUCCEEDED(probeResource.As(&probeTexture)) && probeTexture) {
+                D3D11_TEXTURE2D_DESC td{};
+                probeTexture->GetDesc(&td);
+                if (td.Width > 0 && td.Height > 0) {
+                    m_width = td.Width;
+                    m_height = td.Height;
+                }
+            }
+            probeTexture.Reset();
+            probeResource.Reset();
+            m_duplication->ReleaseFrame();
+        }
+    }
+
     return S_OK;
 }
 
@@ -281,6 +834,12 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
 
     // 帧率控制的等待窗口: 只等到调用方给定的超时为止
     const ULONGLONG deadlineMs = ::GetTickCount64() + timeoutMs;
+
+    // 注意: 此处**不做**限速 Sleep。
+    // 历史教训: 在 AcquireFrame 入口 Sleep 补齐帧间隔, 会与 AcquireNextFrame
+    // 自身的等待叠加 (Sleep 8ms + Acquire 等 16.6ms = 24.6ms),
+    // 实测把 fps 从 46 拉到 34 —— 越"限速"越慢。
+    // 帧率控制交给上层 (session.cpp 按墙钟跳过编码), 采集层保持全速。
 
     for (;;) {
         const ULONGLONG nowMs = ::GetTickCount64();
@@ -306,10 +865,25 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
 
         m_frameAcquired = true;
 
+        // ---- 鼠标指针信息 (DXGI 不把指针烘进桌面图像, 必须自己合成) ----
+        // PointerPosition.HotSpot 为零时表示指针不可见 (移出输出范围/正在隐藏)。
+        const bool cursorVisible = frameInfo.PointerPosition.Visible != FALSE;
+        POINT cursorPos{frameInfo.PointerPosition.Position.x,
+                        frameInfo.PointerPosition.Position.y};
+        // 指针形状或位置变化 = 桌面需要重绘 (即使 LastPresentTime 没变)
+        const bool cursorMoved = (cursorVisible != m_lastCursorVisible) ||
+                                 (cursorVisible &&
+                                  (cursorPos.x != m_lastCursorPos.x ||
+                                   cursorPos.y != m_lastCursorPos.y));
+        m_cursorVisible = cursorVisible;
+        m_cursorPos = cursorPos;
+        m_cursorMoved = cursorMoved;
+
         // 静态画面检测: LastPresentTime 未变化 => 桌面内容自上次以来无更新
+        // 注意: 指针移动也算"需要更新", 否则静止桌面上鼠标会卡住不动
         const bool isStatic =
             m_config.detectStatic && m_hasPresentTime &&
-            (frameInfo.LastPresentTime.QuadPart == m_lastPresentQpc);
+            (frameInfo.LastPresentTime.QuadPart == m_lastPresentQpc) && !cursorMoved;
 
         // 采集到帧就记录呈现时刻 (含随后被丢弃的帧)
         m_lastPresentQpc = frameInfo.LastPresentTime.QuadPart;
@@ -329,35 +903,123 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
         ComPtr<ID3D11Texture2D> texture;
         texture.Attach(rawTexture);
 
-        const int64_t ptsUs = HundredNsToUs(frameInfo.LastPresentTime.QuadPart);
-
-        // 帧率控制: 用墙钟时间 (steady_clock) 做节流基准。
+        // 时间戳: LastPresentTime 在"只有指针移动"的帧上可能为 0 或保持不变,
+        // 直接透传会让解码器收到回退/重复的 pts (0 -> 18303217696 -> 0),
+        // 输出顺序错乱, 表现为画面黑白闪烁。
         //
-        // 【关键修复】原来用 DXGI 的 LastPresentTime (ptsUs) 做基准,
-        // 当 targetFps 接近显示器物理刷新率时, 呈现戳步进常略小于 1/fps
-        // (驱动取整/抖动), 导致 ptsUs < m_nextDueUs 反复成立, 每 2~3 帧丢 1 帧,
-        // 60fps 被腰斩到 20~30fps。墙钟基准不存在这个系统性偏差。
-        const int64_t nowWallUs =
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count();
-        if (m_nextDueUs != 0 && nowWallUs < m_nextDueUs) {
-            // 先释放引用再 ReleaseFrame (API 要求)
+        // 保证 pts 单调递增。注意**不能**用 "上一帧 + 1us": 静止桌面下指针移动
+        // 每帧只 +1us, 而真实时间推进了 16ms, pts 会严重滞后于墙钟 (漂移),
+        // 解码器按 pts 调度输出时表现为卡顿/闪烁。改用墙钟差值推进。
+        int64_t ptsUs = HundredNsToUs(frameInfo.LastPresentTime.QuadPart);
+        const int64_t nowWallUs = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (ptsUs <= m_lastOutPtsUs) {
+            int64_t delta = (m_lastOutWallUs != 0) ? (nowWallUs - m_lastOutWallUs) : 1;
+            if (delta < 1) delta = 1;
+            ptsUs = m_lastOutPtsUs + delta;
+        }
+        m_lastOutPtsUs = ptsUs;
+        m_lastOutWallUs = nowWallUs;
+
+        // 记录本帧已发出 (供下一轮限速判定使用)
+        m_lastSentWallUs = nowWallUs;
+
+        // ---- 立即拷贝到自有纹理并释放 DXGI 帧 ----
+        //
+        // 【为什么必须这样做】
+        // DXGI Desktop Duplication 在持有帧期间 (AcquireNextFrame 到 ReleaseFrame)
+        // 不会累积新的桌面更新, 新帧被丢弃。
+        // 原实现把 ReleaseFrame 推迟到编码完成之后, 于是编码耗时 (实测 5.4ms)
+        // 内产生的桌面帧全部丢失。
+        // 实测证据: 纯采集探针 64.4fps, 而"采集+编码"完整管线只有 50.8fps,
+        //           差额恰好等于"编码耗时期间无人接收的帧"。
+        //
+        // 改为: 取到帧后立刻 CopyResource 到自有纹理, 随即 ReleaseFrame,
+        //       让 DXGI 在后续编码期间继续采集。
+        D3D11_TEXTURE2D_DESC srcDesc{};
+        texture->GetDesc(&srcDesc);
+
+        // 自有纹理按桌面尺寸创建/复用 (尺寸变化时重建)
+        if (!m_copyTexture || m_copyW != srcDesc.Width || m_copyH != srcDesc.Height) {
+            m_copyTexture.Reset();
+            // 纹理重建后旧的 RTV 悬空, 必须一并释放
+            ReleaseCursorPipeline();
+            D3D11_TEXTURE2D_DESC td = srcDesc;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            // 需要 RENDER_TARGET: NVENC 的 nvEncMapInputResource 要求绑定该标志
+            td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            td.CPUAccessFlags = 0;
+            td.MiscFlags = 0;
+            if (FAILED(m_device->CreateTexture2D(&td, nullptr,
+                                                 m_copyTexture.ReleaseAndGetAddressOf()))) {
+                // 创建失败: 退回旧路径 (继续持有帧, 由上层 ReleaseFrame)
+                m_copyTexture.Reset();
+                m_copyW = 0;
+                m_copyH = 0;
+            } else {
+                m_copyW = srcDesc.Width;
+                m_copyH = srcDesc.Height;
+            }
+        }
+
+        ID3D11Texture2D* deliverTexture = texture.Get();
+        if (m_copyTexture) {
+            // 桌面 -> 自有纹理 (一次全屏拷贝, 无法避免)
+            m_context->CopyResource(m_copyTexture.Get(), texture.Get());
+
+            // ---- 把鼠标指针画进这张纹理 (可选, 默认关闭) ----
+            if (m_config.enableCursorOverlay) {
+                if (SUCCEEDED(EnsureCursorPipeline(m_copyW, m_copyH))) {
+                    UpdateCursorTexture(frameInfo);   // GDI 渲染, 更新 m_sysCursorValid
+
+                    // 位置: 只要坐标有效就更新缓存。
+                    //
+                    // 早期只在 DXGI 报告 Visible=true 时更新, 但实测拖动窗口/
+                    // 按住标题栏移动时 Visible 会短暂变 false, 位置因此停止更新,
+                    // 光标卡在起点不动直到松开鼠标 (实测"原地留一个光标")。
+                    // DXGI 的 Position 在 Visible=false 时通常仍是有效值,
+                    // 只有当它退化为 (0,0) 这种明显无效值时才保留旧缓存。
+                    if (m_cursorPos.x != 0 || m_cursorPos.y != 0) {
+                        m_drawPosX = m_cursorPos.x;
+                        m_drawPosY = m_cursorPos.y;
+                        m_hasDrawPos = true;
+                    }
+                    // 可见性以 GDI (GetCursorInfo) 为准:
+                    // DXGI 的 PointerPosition.Visible 会随指针形状变化抖动,
+                    // 直接用它判断会出现"光标一闪一闪"。
+                    if (m_sysCursorValid && m_hasDrawPos && m_cursorSRV) {
+                        // 减去热点: DXGI 给的是定位点, 位图需从左上角开始画
+                        RenderCursorOnCopy(m_copyW, m_copyH,
+                                           m_drawPosX - m_cursorHotX,
+                                           m_drawPosY - m_cursorHotY);
+                    }
+                }
+            }
+            deliverTexture = m_copyTexture.Get();
+
+            // 拷贝完成, 立刻释放 DXGI 帧: 让 DXGI 在后续编码期间继续采集。
+            // 先释放对 DXGI 帧资源的引用 (API 要求), 再 ReleaseFrame。
             texture.Reset();
             resource.Reset();
-            ReleaseFrame();
-            continue;  // 继续等下一个到达预算的帧
-        }
-        m_nextDueUs = nowWallUs + m_frameIntervalUs;
+            m_duplication->ReleaseFrame();
+            m_frameAcquired = false;
 
-        // 提交给调用方: 缓存资源引用, ReleaseFrame() 时统一释放
-        m_frameResource = resource;
-        m_frameTexture = texture;
+            // 交给调用方的纹理由上层 ReleaseFrame() 管理 (仅重置引用, 不再调 DXGI)
+            m_frameTexture = m_copyTexture;
+        } else {
+            // 退路: 拷贝纹理创建失败时维持旧行为 (持有 DXGI 帧到上层 ReleaseFrame)
+            m_frameResource = resource;
+            m_frameTexture = texture;
+        }
 
         D3D11_TEXTURE2D_DESC desc{};
-        texture->GetDesc(&desc);
+        deliverTexture->GetDesc(&desc);
 
-        out.texture = texture.Get();
+        // 记录本帧指针状态, 供下一帧比较是否移动
+        m_lastCursorVisible = m_cursorVisible;
+        m_lastCursorPos = m_cursorPos;
+
+        out.texture = deliverTexture;
         out.width = desc.Width;
         out.height = desc.Height;
         out.format = desc.Format;
@@ -397,6 +1059,11 @@ HRESULT DxgiCapture::Reset()
 void DxgiCapture::Shutdown()
 {
     ReleaseFrame();
+    // 光标合成资源必须在设备销毁之前释放
+    ReleaseCursorPipeline();
+    m_copyTexture.Reset();
+    m_copyW = 0;
+    m_copyH = 0;
     m_frameTexture.Reset();
     m_frameResource.Reset();
     m_duplication.Reset();
@@ -408,7 +1075,7 @@ void DxgiCapture::Shutdown()
     m_frameAcquired = false;
     m_hasPresentTime = false;
     m_lastPresentQpc = 0;
-    m_nextDueUs = 0;
+    m_lastSentWallUs = 0;
     m_width = 0;
     m_height = 0;
 }

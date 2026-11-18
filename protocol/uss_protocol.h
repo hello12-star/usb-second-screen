@@ -79,6 +79,12 @@ enum class CtrlMsgType : uint8_t {
     REQUEST_IDR        = 0x30,   // Android → Windows (请求关键帧)
     VIDEO_STATS        = 0x31,   // Android → Windows (解码统计)
     BITRATE_ADAPT      = 0x32,   // 双向 (码率调整)
+
+    // 鼠标指针 (Windows → Android)
+    // DXGI Desktop Duplication 的桌面图像不含鼠标指针 (API 设计如此),
+    // 由 PC 端上报坐标、Android 端叠加绘制。PC 端因此无需做 GPU 合成,
+    // 避免每帧全屏 CopyResource 的显存带宽开销。
+    CURSOR_POS         = 0x40,
 };
 
 // ==================== 编码格式 ====================
@@ -221,7 +227,31 @@ struct ScrollEvent {
     float vScroll;          // 垂直滚动量
 };
 
+// ---- 鼠标指针位置 (CURSOR_POS) ----
+// DXGI Desktop Duplication 不把鼠标指针烘进桌面图像, 必须由客户端叠加。
+// 这里只传坐标与可见性 (不传位图): 指针形状由 Android 端按系统光标自绘,
+// 数据量极小 (每秒最多 60 条 × 13 字节 ≈ 780 B/s), 对带宽无影响。
+//
+// 【注意】独立的 CURSOR_POS 控制消息保留用于"坐标单独变化"的兜底场景,
+// 但实际数据流中指针坐标**随视频帧头一起发送**(见 VideoFrameHeader),
+// 因为控制通道与视频通道是两条独立 TCP 连接, 彼此没有时序保证:
+// 指针走控制通道会与画面差好几帧, 表现为指针位置明显滞后/偏移。
+struct CursorPos {
+    CtrlHeader header;
+    int16_t  x;             // 指针左上角在视频画面中的 X (像素)
+    int16_t  y;             // 指针左上角在视频画面中的 Y (像素)
+    uint8_t  visible;       // 0=隐藏, 1=可见
+};
+
 // ---- 视频帧格式 (数据通道) ----
+// [PTS(8B)] [Flags(1B)] [Size(4B)] [CursorX(2B)] [CursorY(2B)] [CursorVisible(1B)] [Payload]
+// Total = 18 + Size
+//
+// 指针字段并入视频帧头的原因: 保证指针位置与画面内容严格属于同一帧。
+// 若指针走控制通道, 两条 TCP 连接无时序保证, 指针会滞后画面数帧,
+// 表现为"指针位置和实际内容对不上"。
+//
+// CursorX/Y 为 -1 表示本帧无指针信息 (解码端保持上次状态)。
 // [PTS(8B)] [Flags(1B)] [Size(4B)] [Payload(变长)]
 // Total = 13 + Size
 
@@ -229,13 +259,16 @@ struct VideoFrameHeader {
     uint64_t pts;           // 显示时间戳 (us)
     uint8_t  flags;         // FrameFlag
     uint32_t size;          // payload 长度
+    int16_t  cursorX;       // 指针 X (-1 = 本帧无指针信息)
+    int16_t  cursorY;       // 指针 Y
+    uint8_t  cursorVisible; // 0=隐藏, 1=可见
 };
 
 #pragma pack(pop)
 
 // ==================== 协议常量 ====================
 constexpr uint16_t CTRL_MSG_MAX_SIZE = 1024;  // 控制消息最大尺寸
-constexpr uint32_t VIDEO_HEADER_SIZE = sizeof(VideoFrameHeader);  // 13 bytes
+constexpr uint32_t VIDEO_HEADER_SIZE = sizeof(VideoFrameHeader);  // 18 bytes
 
 } // namespace protocol
 } // namespace uss
