@@ -2,6 +2,7 @@ package com.usbsecondscreen
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -12,8 +13,12 @@ import android.os.Bundle
 import android.os.IBinder
 import android.view.MotionEvent
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import com.usbsecondscreen.display.CursorOverlayView
 import com.usbsecondscreen.display.VideoSurfaceView
 import com.usbsecondscreen.service.ScreenService
@@ -40,6 +45,8 @@ class MainActivity : Activity() {
     private lateinit var statusBar: View
     private lateinit var statusText: TextView
     private lateinit var startButton: Button
+    private lateinit var settingsButton: Button
+    private lateinit var quickSettingsButton: Button
 
     /** 已绑定的前台服务 */
     private var service: ScreenService? = null
@@ -86,7 +93,7 @@ class MainActivity : Activity() {
     private fun updateStatusBarVisibility(state: ScreenService.State) {
         val streaming = state == ScreenService.State.CONNECTED ||
             state == ScreenService.State.STREAMING
-        statusBar?.visibility = if (streaming) View.GONE else View.VISIBLE
+        statusBar.visibility = if (streaming) View.GONE else View.VISIBLE
     }
 
     // ==================== 生命周期 ====================
@@ -100,9 +107,14 @@ class MainActivity : Activity() {
         statusBar = findViewById(R.id.statusBar)
         statusText = findViewById(R.id.tvStatus)
         startButton = findViewById(R.id.btnStart)
+        settingsButton = findViewById(R.id.btnSettings)
+        quickSettingsButton = findViewById(R.id.btnQuickSettings)
 
         // 权限请求: POST_NOTIFICATIONS (Android 13+ 才需要)
         requestNotificationPermissionIfNeeded()
+
+        settingsButton.setOnClickListener { showSettingsDialog() }
+        quickSettingsButton.setOnClickListener { showSettingsDialog() }
 
         // 启动/断开按钮
         startButton.setOnClickListener {
@@ -191,9 +203,113 @@ class MainActivity : Activity() {
         )
     }
 
+    /** 弹出设置面板: 实时流信息 + 动态帧率/码率切换 + 关键帧刷新 */
+    private fun showSettingsDialog() {
+        val svc = service
+        val streamInfo = svc?.getStreamInfo()
+        val infoText = streamInfo?.third ?: "未连接 PC 端"
+        val currentBps = streamInfo?.first ?: 40_000_000
+        val currentFps = streamInfo?.second ?: 90
+
+        val fpsOptions = intArrayOf(30, 60, 90, 120)
+        val fpsLabels = fpsOptions.map { "$it Hz" }
+        val fpsIdx = fpsOptions.indexOf(currentFps).let { if (it >= 0) it else 2 }
+
+        val bitratesMbps = intArrayOf(10, 20, 40, 60, 80)
+        val bitrateLabels = bitratesMbps.map { "$it Mbps" }
+        val bpsIdx = bitratesMbps.indexOfFirst { it * 1_000_000 == currentBps }
+            .let { if (it >= 0) it else 2 }
+
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+        val gap = (10 * density).toInt()
+
+        val fpsSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, fpsLabels)
+            setSelection(fpsIdx)
+        }
+        val bitrateSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, bitrateLabels)
+            setSelection(bpsIdx)
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, 0)
+            addView(TextView(context).apply {
+                text = infoText
+                textSize = 13f
+                setPadding(0, 0, 0, gap)
+            })
+            addView(TextView(context).apply {
+                text = "目标帧率 (Hz)"
+                textSize = 13f
+            })
+            addView(fpsSpinner)
+            addView(TextView(context).apply {
+                text = "目标码率"
+                textSize = 13f
+                setPadding(0, gap, 0, 0)
+            })
+            addView(bitrateSpinner)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_title)
+            .setView(container)
+            .setPositiveButton("应用") { _, _ ->
+                if (svc != null) {
+                    val targetFps = fpsOptions[fpsSpinner.selectedItemPosition]
+                    val targetBps = bitratesMbps[bitrateSpinner.selectedItemPosition] * 1_000_000
+                    var changed = false
+                    if (targetFps != currentFps && svc.requestFps(targetFps)) {
+                        changed = true
+                    }
+                    if (targetBps != currentBps && svc.requestBitrate(targetBps)) {
+                        changed = true
+                    }
+                    if (changed) {
+                        Toast.makeText(
+                            this,
+                            "已应用: ${targetFps} Hz · ${targetBps / 1_000_000} Mbps",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+            .setNeutralButton(R.string.settings_idr) { _, _ ->
+                if (svc != null) {
+                    svc.requestIdr()
+                    Toast.makeText(this, "已请求关键帧刷新", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.settings_disconnect) { _, _ ->
+                if (service != null) {
+                    stopAndUnbindService()
+                }
+            }
+            .show()
+    }
+
+    private fun isTouchInsideView(view: View, ev: MotionEvent): Boolean {
+        if (view.visibility != View.VISIBLE) return false
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val x = ev.rawX
+        val y = ev.rawY
+        return x >= loc[0] && x <= loc[0] + view.width &&
+            y >= loc[1] && y <= loc[1] + view.height
+    }
+
     // ==================== 触摸转发 (输入采集) ====================
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // 优先放行本地 UI 控件 (设置按钮与状态栏), 防止被触摸转发吞掉
+        if (isTouchInsideView(quickSettingsButton, ev) ||
+            isTouchInsideView(statusBar, ev)
+        ) {
+            return super.dispatchTouchEvent(ev)
+        }
         // 触摸事件 → TouchCollector (独立发送线程), 不阻塞 UI
         val screenService = service
         if (screenService != null && screenService.dispatchTouch(videoSurface, ev)) {

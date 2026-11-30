@@ -79,6 +79,7 @@ enum class CtrlMsgType : uint8_t {
     REQUEST_IDR        = 0x30,   // Android → Windows (请求关键帧)
     VIDEO_STATS        = 0x31,   // Android → Windows (解码统计)
     BITRATE_ADAPT      = 0x32,   // 双向 (码率调整)
+    FPS_ADAPT          = 0x33,   // Android → Windows (目标帧率调整, 4B u32 fps)
 
     // 鼠标指针 (Windows → Android)
     // DXGI Desktop Duplication 的桌面图像不含鼠标指针 (API 设计如此),

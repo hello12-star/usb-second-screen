@@ -265,6 +265,7 @@ bool Session::start(const SessionOptions& options, std::string* error) {
         opts_.presetLevel = 2;
     }
     bitrateBps_ = opts_.bitrateBps;
+    baseBitrateBps_.store(opts_.bitrateBps);
     statsWindowStartUs_ = nowUs();
     statsFrames_ = 0;
     statsSkipped_ = 0;
@@ -287,6 +288,7 @@ bool Session::start(const SessionOptions& options, std::string* error) {
     // 平板连自己的 127.0.0.1:videoPort/controlPort, 数据经 USB 线转发过来
     transportConfig.adb.videoPort = 27183;
     transportConfig.adb.controlPort = 27184;
+    transportConfig.adb.deviceSerial = opts_.deviceSerial;
 #else
     // AOA 配件模式: devicePath 留空 = 自动发现 (未处于 AOA 模式时自动执行切换)
     transportConfig.accessoryInfo.manufacturer = "DeepSeek Harness";
@@ -809,11 +811,18 @@ int Session::run() {
             continue;  // 下一轮先去重建
         }
 
-        // ---- 应用待生效的码率调整 ----
+        // ---- 应用待生效的码率 / 帧率调整 ----
         const uint32_t requestedBitrate = pendingBitrateBps_.exchange(0);
         if (requestedBitrate > 0 && requestedBitrate != bitrateBps_) {
             bitrateBps_ = requestedBitrate;
             // 码率是编码器初始化参数 -> 只需重建编码器
+            pendingEncoderRebuild_.store(true);
+        }
+        const uint32_t requestedFps = pendingFps_.exchange(0);
+        if (requestedFps > 0 && requestedFps != opts_.fps) {
+            opts_.fps = requestedFps;
+            targetFps_ = requestedFps;
+            lastEmitSlot_ = -1;  // 重置限速时间槽
             pendingEncoderRebuild_.store(true);
         }
 
@@ -1236,7 +1245,22 @@ void Session::onControlMessage(protocol::CtrlMsgType type, const uint8_t* data,
         LogInfo("收到码率调整请求: %.2f Mbps (原 %.2f Mbps), 将重建编码器",
                 static_cast<double>(bitrate) / 1000000.0,
                 static_cast<double>(bitrateBps_) / 1000000.0);
+        baseBitrateBps_.store(bitrate);
+        healthyStatsStreak_ = 0;
         pendingBitrateBps_.store(bitrate);
+        break;
+    }
+
+    case protocol::CtrlMsgType::FPS_ADAPT: {
+        size_t offset = sizeof(protocol::CtrlHeader);
+        uint32_t fps = 0;
+        if (!codec::getU32LE(data, length, offset, fps) || fps < 15 || fps > 240) {
+            LogWarn("收到 FPS_ADAPT 但负载无效 (帧长 %u, fps=%u)", length, fps);
+            return;
+        }
+        LogInfo("收到帧率调整请求: %u fps (原 %u fps), 将重建编码器",
+                fps, opts_.fps);
+        pendingFps_.store(fps);
         break;
     }
 
@@ -1309,6 +1333,57 @@ void Session::onControlMessage(protocol::CtrlMsgType type, const uint8_t* data,
             peerDecodeP95Us_.store(stats.decodeDelayP95Us);
             peerQueueDepth_.store(stats.queueDepth);
             peerDroppedFrames_.store(stats.droppedFrames);
+
+            // ---- Phase C: 码率自适应闭环 ----
+            if (!adaptDroppedBaselineInit_ || stats.droppedFrames < prevAdaptDroppedFrames_) {
+                prevAdaptDroppedFrames_ = stats.droppedFrames;
+                adaptDroppedBaselineInit_ = true;
+                healthyStatsStreak_ = 0;
+            } else {
+                const uint32_t deltaDropped = stats.droppedFrames - prevAdaptDroppedFrames_;
+                prevAdaptDroppedFrames_ = stats.droppedFrames;
+
+                const uint32_t current = bitrateBps_.load();
+                const uint32_t maxBps = baseBitrateBps_.load();
+                const uint32_t minBps = std::max<uint32_t>(4000000u, maxBps / 4u);
+
+                if (deltaDropped > 0 || stats.queueDepth >= 4) {
+                    healthyStatsStreak_ = 0;
+                    // 拥塞或对端解码来不及: 阶梯降 25%, 对齐到 1 Mbps
+                    uint32_t nextBps = (current * 3u / 4u / 1000000u) * 1000000u;
+                    if (nextBps < minBps) {
+                        nextBps = minBps;
+                    }
+                    if (nextBps + 1000000u <= current &&
+                        pendingBitrateBps_.load() == 0) {
+                        LogInfo("码率自适应下调: %.2f -> %.2f Mbps "
+                                "(新增丢帧=%u, 对端队列=%u)",
+                                static_cast<double>(current) / 1000000.0,
+                                static_cast<double>(nextBps) / 1000000.0,
+                                deltaDropped,
+                                static_cast<unsigned>(stats.queueDepth));
+                        pendingBitrateBps_.store(nextBps);
+                    }
+                } else if (current < maxBps && stats.queueDepth <= 1 &&
+                           stats.decodeDelayP95Us < 80000u) {
+                    ++healthyStatsStreak_;
+                    if (healthyStatsStreak_ >= 3 && pendingBitrateBps_.load() == 0) {
+                        healthyStatsStreak_ = 0;
+                        const uint32_t step = std::max<uint32_t>(2000000u, maxBps / 8u);
+                        uint32_t nextBps = std::min(maxBps, current + step);
+                        nextBps = (nextBps / 1000000u) * 1000000u;
+                        if (nextBps > maxBps) nextBps = maxBps;
+                        if (nextBps >= current + 1000000u) {
+                            LogInfo("码率自适应回升: %.2f -> %.2f Mbps (连续健康 3 周期)",
+                                    static_cast<double>(current) / 1000000.0,
+                                    static_cast<double>(nextBps) / 1000000.0);
+                            pendingBitrateBps_.store(nextBps);
+                        }
+                    }
+                } else {
+                    healthyStatsStreak_ = 0;
+                }
+            }
         }
         break;
     }

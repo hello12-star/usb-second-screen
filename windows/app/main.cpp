@@ -66,6 +66,7 @@ void PrintUsage() {
         "  --list-monitors          列出所有桌面显示器后退出\n"
         "  --monitor <name>         采集目标显示器, 如 \\\\.\\\\DISPLAY47 或 DISPLAY47\n"
         "                           (默认: 主显示器)\n"
+        "  --serial <id>            目标 Android 设备序列号 (多设备时使用)\n"
         "  --fps <n>                目标帧率, 1..480 (默认 60)\n"
         "  --bitrate <bps>          目标码率, 如 8000000 / 8000k / 8m (默认 8000000)\n"
         "  --codec <auto|h265|h264> 编码格式偏好 (默认 auto)\n"
@@ -209,7 +210,8 @@ int main(int argc, char** argv) {
         if (user32 != nullptr) {
             using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
             auto fn = reinterpret_cast<SetDpiCtxFn>(
-                ::GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+                reinterpret_cast<void*>(
+                    ::GetProcAddress(user32, "SetProcessDpiAwarenessContext")));
             if (fn == nullptr || !fn(reinterpret_cast<HANDLE>(static_cast<intptr_t>(-4)))) {
                 ::SetProcessDPIAware();
             }
@@ -262,6 +264,16 @@ int main(int argc, char** argv) {
             }
             ++i;
             options.monitorName = NormalizeMonitorName(wargv[i]);
+            continue;
+        }
+        if (arg == L"--serial") {
+            if (i + 1 >= wargc) {
+                std::printf("错误: 参数 --serial 缺少取值\n");
+                ::LocalFree(wargv);
+                return 1;
+            }
+            ++i;
+            options.deviceSerial = wargv[i];
             continue;
         }
         if (arg == L"--fps") {

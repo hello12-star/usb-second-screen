@@ -53,9 +53,31 @@
             android:textSize="14sp" />
 
         <Button
+            android:id="@+id/btnSettings"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:text="@string/btn_settings" />
+
+        <Button
             android:id="@+id/btnStart"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/btn_start" />
     </LinearLayout>
+
+    <!-- 投屏时右上角低透明度快捷设置按钮 (不遮挡画面, 点击弹出设置面板) -->
+    <Button
+        android:id="@+id/btnQuickSettings"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="10dp"
+        android:alpha="0.35"
+        android:background="#80000000"
+        android:minWidth="0dp"
+        android:paddingHorizontal="12dp"
+        android:text="@string/btn_settings"
+        android:textColor="@android:color/white"
+        android:textSize="12sp" />
 </FrameLayout>

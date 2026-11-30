@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.3.0] - 2026-11-30
+
+### Features & Improvements
+- **Adaptive Bitrate Loop (Phase C)**: PC session dynamically scales NVENC bitrate down on peer frame drops or decoder queue buildup (`queueDepth >= 4`) and gradually recovers back toward the configured target bitrate after sustained healthy windows.
+- **Tablet Settings UI (Phase C)**: Added in-app settings dialog (accessible from the status bar or top-right quick button) showing live stream resolution/fps/codec/decode latency, dynamic target fps (`30 / 60 / 90 / 120 Hz` via `FPS_ADAPT 0x33`) and bitrate (`10–80 Mbps` via `BITRATE_ADAPT 0x32`), manual IDR refresh, and disconnect controls.
+- **Multi-Device Selection (Phase C)**: Exposed `--serial <id>` in `uss_app` and `-Serial` in `tools/start.ps1` / `tools/stop.ps1` for multi-device ADB setups.
+- **90 Hz Default & Seamless Reconfigure**: Updated `tools/start.ps1` default `-Fps` to `90`; Android `handleVideoConfig` now avoids tearing down MediaCodec when only bitrate or fps changes.
+
 ## [v0.2.0] - 2026-11-30
 
 ### Features & Improvements

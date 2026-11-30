@@ -112,6 +112,7 @@ enum class CodecPreference : uint8_t {
 
 struct SessionOptions {
     std::wstring monitorName;         // 采集目标显示器设备名 (如 \\.\DISPLAY47); 空 = 主显示器
+    std::wstring deviceSerial;        // 目标 Android 设备序列号 (空 = 取首个在线设备)
     uint32_t fps = 60;                // 目标帧率
     // 以下默认值为实测调优结果 (2560x1440 @60fps 场景):
     //   40Mbps: 光标/文字的细节在编码后仍清晰 (20M 时高动态内容易块效应)
@@ -200,6 +201,7 @@ private:
     std::atomic<bool> pendingEncoderRebuild_{false}; // 只需重建编码器 (码率/编码格式变化)
     std::atomic<bool> pendingPipelineRebuild_{false}; // 需重建采集 + 编码 (旋转/分辨率变化)
     std::atomic<uint32_t> pendingBitrateBps_{0};    // 待生效码率 (0 = 无请求)
+    std::atomic<uint32_t> pendingFps_{0};           // 待生效帧率 (0 = 无请求)
     std::atomic<bool> peerHeartbeatSeen_{false};    // 是否收到过对端心跳
     std::atomic<uint64_t> peerLastHeartbeatMs_{0};  // 对端最近心跳时间戳 (对端时钟)
 
@@ -210,6 +212,12 @@ private:
     std::atomic<uint32_t> peerDecodeP95Us_{0};      // Android 渲染延迟 P95 (us)
     std::atomic<uint32_t> peerQueueDepth_{0};       // Android 解码输入队列深度 (帧)
     std::atomic<uint32_t> peerDroppedFrames_{0};    // Android 累计丢帧
+
+    // ---- 码率自适应闭环 (worker 线程基于 VIDEO_STATS 评估) ----
+    std::atomic<uint32_t> baseBitrateBps_{0};       // 用户设定的目标码率上限
+    bool adaptDroppedBaselineInit_ = false;
+    uint32_t prevAdaptDroppedFrames_ = 0;
+    uint32_t healthyStatsStreak_ = 0;
 
     std::mutex linkMutex_;
     std::condition_variable linkCv_;

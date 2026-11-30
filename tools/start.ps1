@@ -17,14 +17,15 @@
 
 [CmdletBinding()]
 param(
-    [uint32]$Fps = 60,
+    [uint32]$Fps = 90,
     [string]$Bitrate = '40m',
     [switch]$NoCursor,
     [string]$MonitorName = '',
     [string]$AdbPath = '',
     [int]$Width = 0,
     [int]$Height = 0,
-    [string]$ApkPath = ''
+    [string]$ApkPath = '',
+    [string]$Serial = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -96,6 +97,18 @@ function Invoke-Adb {
     } finally {
         Remove-Item $tmp, $tmpErr -Force -ErrorAction SilentlyContinue
     }
+}
+
+# 设备级 adb 命令包装: 指定 -Serial 时自动注入 -s <Serial>
+function Invoke-DeviceAdb {
+    param(
+        [string[]]$AdbArgs,
+        [int]$TimeoutSec = 15
+    )
+    if ($Serial) {
+        return Invoke-Adb -AdbArgs (@('-s', $Serial) + $AdbArgs) -TimeoutSec $TimeoutSec
+    }
+    return Invoke-Adb -AdbArgs $AdbArgs -TimeoutSec $TimeoutSec
 }
 
 Write-Host "=== USB Second Screen 启动中 ===" -ForegroundColor Cyan
@@ -332,11 +345,29 @@ if ($dev.Out -notmatch 'device\s*$') {
     exit 1
 }
 
-$pkgCheck = Invoke-Adb -AdbArgs @('shell', 'pm', 'list', 'packages', 'com.usbsecondscreen') -TimeoutSec 15
+$onlineSerials = @()
+foreach ($ln in ($dev.Out -split "`r?`n")) {
+    if ($ln -match '^\s*(\S+)\s+device\s*$') {
+        $onlineSerials += $Matches[1]
+    }
+}
+if ($Serial) {
+    if ($onlineSerials -notcontains $Serial) {
+        Write-Host "[错误] 找不到指定的设备序列号: $Serial" -ForegroundColor Red
+        Write-Host "       当前在线设备: $($onlineSerials -join ', ')" -ForegroundColor Yellow
+        exit 1
+    }
+    Write-Host "      已选定目标设备: $Serial" -ForegroundColor Green
+} elseif ($onlineSerials.Count -gt 1) {
+    $Serial = $onlineSerials[0]
+    Write-Host "      检测到多台设备 ($($onlineSerials -join ', ')), 默认使用: $Serial (可用 -Serial 指定)" -ForegroundColor Yellow
+}
+
+$pkgCheck = Invoke-DeviceAdb -AdbArgs @('shell', 'pm', 'list', 'packages', 'com.usbsecondscreen') -TimeoutSec 15
 if ($pkgCheck.Out -notmatch 'com\.usbsecondscreen') {
     if ($ApkPath -and (Test-Path $ApkPath)) {
         Write-Host "      平板未安装 App, 正在安装: $ApkPath" -ForegroundColor Yellow
-        $inst = Invoke-Adb -AdbArgs @('install', '-r', $ApkPath) -TimeoutSec 60
+        $inst = Invoke-DeviceAdb -AdbArgs @('install', '-r', $ApkPath) -TimeoutSec 60
         if (-not $inst.Ok) {
             Write-Host "[错误] APK 安装失败" -ForegroundColor Red
             exit 1
@@ -350,8 +381,8 @@ if ($pkgCheck.Out -notmatch 'com\.usbsecondscreen') {
     }
 }
 
-$null = Invoke-Adb -AdbArgs @('shell', 'am', 'force-stop', 'com.usbsecondscreen') -TimeoutSec 15
-$null = Invoke-Adb -AdbArgs @('reverse', '--remove-all') -TimeoutSec 10
+$null = Invoke-DeviceAdb -AdbArgs @('shell', 'am', 'force-stop', 'com.usbsecondscreen') -TimeoutSec 15
+$null = Invoke-DeviceAdb -AdbArgs @('reverse', '--remove-all') -TimeoutSec 10
 Write-Host "      设备已连接, 状态已重置" -ForegroundColor Green
 
 # ------------------------------------------------------- 4. 启动 PC 端
@@ -360,6 +391,7 @@ Write-Host "[4/5] 启动 PC 端..."
 
 $argList = @('--monitor', $chosen, '--fps', $Fps, '--bitrate', $Bitrate)
 if (-not $NoCursor) { $argList += '--cursor' }
+if ($Serial) { $argList += @('--serial', $Serial) }
 
 $logDir = Join-Path $Root 'dist'
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
@@ -376,7 +408,7 @@ Write-Host "      日志: $logFile"
 $tunnelReady = $false
 for ($i = 0; $i -lt 20; $i++) {
     Start-Sleep -Milliseconds 700
-    $rev = Invoke-Adb -AdbArgs @('reverse', '--list') -TimeoutSec 8
+    $rev = Invoke-DeviceAdb -AdbArgs @('reverse', '--list') -TimeoutSec 8
     if ($rev.Out -match '27183' -and $rev.Out -match '27184') {
         $tunnelReady = $true
         break
@@ -393,7 +425,7 @@ if ($tunnelReady) {
 Write-Host ""
 Write-Host "[5/5] 启动平板 App..."
 
-$null = Invoke-Adb -AdbArgs @('shell', 'am', 'start', '-n', 'com.usbsecondscreen/.MainActivity') -TimeoutSec 20
+$null = Invoke-DeviceAdb -AdbArgs @('shell', 'am', 'start', '-n', 'com.usbsecondscreen/.MainActivity') -TimeoutSec 20
 
 # 注意: PC 端的 stdout 被 Start-Process 重定向后文件是独占的, 脚本无法读取,
 # 因此这里用"进程存活 + reverse 隧道仍在"判断启动是否成功, 不解析日志。
@@ -402,7 +434,7 @@ $connected = $false
 for ($i = 0; $i -lt 20; $i++) {
     Start-Sleep -Milliseconds 800
     if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) { break }
-    $rev = Invoke-Adb -AdbArgs @('reverse', '--list') -TimeoutSec 8
+    $rev = Invoke-DeviceAdb -AdbArgs @('reverse', '--list') -TimeoutSec 8
     if ($rev.Out -match '27183' -and $rev.Out -match '27184') {
         # 隧道在且进程存活: 再等一小段时间让握手完成
         if ($i -ge 8) { $connected = $true; break }

@@ -20,6 +20,11 @@
     <!-- 按钮 -->
     <string name="btn_start">启动副屏</string>
     <string name="btn_stop">断开副屏</string>
+    <string name="btn_settings">设置</string>
+    <string name="settings_title">副屏设置</string>
+    <string name="settings_idr">请求刷新画面 (IDR)</string>
+    <string name="settings_disconnect">断开连接</string>
+    <string name="settings_close">关闭</string>
 
     <!-- 前台服务通知 -->
     <string name="notification_channel_name">副屏服务</string>

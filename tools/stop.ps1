@@ -4,7 +4,10 @@
 # 再次使用请直接运行 start.ps1。
 
 [CmdletBinding()]
-param([string]$AdbPath = '')
+param(
+    [string]$AdbPath = '',
+    [string]$Serial = ''
+)
 
 $ErrorActionPreference = 'Continue'
 
@@ -56,8 +59,10 @@ if ($stopped -eq 0) {
 
 $Adb = Resolve-Adb -Hint $AdbPath
 if ($Adb) {
-    $null = Invoke-Adb -AdbExe $Adb -AdbArgs @('reverse', '--remove-all') -TimeoutSec 8
-    $null = Invoke-Adb -AdbExe $Adb -AdbArgs @('shell', 'am', 'force-stop', 'com.usbsecondscreen') -TimeoutSec 10
+    $revArgs = if ($Serial) { @('-s', $Serial, 'reverse', '--remove-all') } else { @('reverse', '--remove-all') }
+    $stopArgs = if ($Serial) { @('-s', $Serial, 'shell', 'am', 'force-stop', 'com.usbsecondscreen') } else { @('shell', 'am', 'force-stop', 'com.usbsecondscreen') }
+    $null = Invoke-Adb -AdbExe $Adb -AdbArgs $revArgs -TimeoutSec 8
+    $null = Invoke-Adb -AdbExe $Adb -AdbArgs $stopArgs -TimeoutSec 10
     Write-Host "  已清理 adb 隧道并停止平板 App"
 } else {
     Write-Host "  未找到 adb, 跳过隧道清理" -ForegroundColor Yellow

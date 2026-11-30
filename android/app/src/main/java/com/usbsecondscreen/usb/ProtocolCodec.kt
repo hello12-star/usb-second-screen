@@ -41,6 +41,7 @@ enum class CtrlMsgType(val code: Int) {
     REQUEST_IDR(0x30),          // Android → Windows
     VIDEO_STATS(0x31),          // Android → Windows
     BITRATE_ADAPT(0x32),        // 双向
+    FPS_ADAPT(0x33),            // Android → Windows (目标帧率调整)
 
     // 鼠标指针 (Windows → Android)
     // DXGI 桌面图像不含指针, PC 端上报坐标, 由 CursorOverlayView 叠加绘制
@@ -571,6 +572,20 @@ object ProtocolCodec {
         body.put(msg.queueDepth.toByte())
         body.putInt(msg.droppedFrames)
         return encodeCtrlFrame(CtrlMsgType.VIDEO_STATS.code, body.array())
+    }
+
+    /** 构造 BITRATE_ADAPT 完整帧 (4B u32 LE 目标码率 bps) */
+    fun encodeBitrateAdapt(bitrateBps: Int): ByteArray {
+        val body = newLeBuffer(4)
+        body.putInt(bitrateBps)
+        return encodeCtrlFrame(CtrlMsgType.BITRATE_ADAPT.code, body.array())
+    }
+
+    /** 构造 FPS_ADAPT 完整帧 (4B u32 LE 目标帧率 fps) */
+    fun encodeFpsAdapt(fps: Int): ByteArray {
+        val body = newLeBuffer(4)
+        body.putInt(fps)
+        return encodeCtrlFrame(CtrlMsgType.FPS_ADAPT.code, body.array())
     }
 
     // ==================== 无负载消息 (uss_protocol.h 未定义结构体) ====================

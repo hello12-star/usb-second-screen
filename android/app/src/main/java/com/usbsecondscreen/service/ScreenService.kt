@@ -125,6 +125,12 @@ class ScreenService : Service() {
     @Volatile
     private var videoCodec: Int = VideoCodec.H265.code
 
+    @Volatile
+    private var videoFps: Int = 60
+
+    @Volatile
+    private var videoBitrateBps: Int = 40_000_000
+
     // ==================== 生命周期 ====================
 
     override fun onCreate() {
@@ -218,6 +224,46 @@ class ScreenService : Service() {
     /** 转发触摸事件到输入线程 (TouchCollector)。返回 true 表示已消费 */
     fun dispatchTouch(view: View, event: android.view.MotionEvent): Boolean =
         touchCollector.onTouchEvent(view, event)
+
+    /** 发送目标码率调整请求到 PC 端 (单位 bps) */
+    fun requestBitrate(bitrateBps: Int): Boolean {
+        if (bitrateBps <= 0) return false
+        val ok = adb.sendFrame(ProtocolCodec.encodeBitrateAdapt(bitrateBps))
+        if (ok) videoBitrateBps = bitrateBps
+        return ok
+    }
+
+    /** 发送目标帧率调整请求到 PC 端 (单位 fps) */
+    fun requestFps(fps: Int): Boolean {
+        if (fps < 15 || fps > 240) return false
+        val ok = adb.sendFrame(ProtocolCodec.encodeFpsAdapt(fps))
+        if (ok) videoFps = fps
+        return ok
+    }
+
+    /** 主动请求 PC 端发送关键帧 (刷新画面) */
+    fun requestIdr(): Boolean = adb.sendFrame(ProtocolCodec.encodeRequestIdr())
+
+    /** 获取当前视频流参数摘要 (供设置弹窗展示) */
+    fun getStreamInfo(): Triple<Int, Int, String> {
+        val codecStr = when (videoCodec) {
+            VideoCodec.H264.code -> "H.264"
+            VideoCodec.AV1.code -> "AV1"
+            else -> "H.265"
+        }
+        val p50Ms = decoder.renderDelayP50Us() / 1000.0
+        val p95Ms = decoder.renderDelayP95Us() / 1000.0
+        val summary = if (videoWidth > 0 && videoHeight > 0) {
+            String.format(
+                "%dx%d @ %d fps · %s · %.0f Mbps\n解码延迟 P50: %.1f ms / P95: %.1f ms · 丢帧: %d",
+                videoWidth, videoHeight, videoFps, codecStr,
+                videoBitrateBps / 1_000_000.0, p50Ms, p95Ms, decoder.droppedFrameCount
+            )
+        } else {
+            "尚未建立视频流"
+        }
+        return Triple(videoBitrateBps, videoFps, summary)
+    }
 
     /**
      * 建立 ADB 隧道连接 (127.0.0.1:27183 / 27184)。
@@ -330,6 +376,8 @@ class ScreenService : Service() {
             videoWidth = request.screenWidth
             videoHeight = request.screenHeight
             videoCodec = request.codec
+            videoFps = request.refreshRate
+            videoBitrateBps = request.maxBitrate
         }
 
         val dm = resources.displayMetrics
@@ -358,15 +406,24 @@ class ScreenService : Service() {
         // "改参数 → stop → start" 在 decoderLock 内原子执行,
         // 避免与主线程 Surface 回调交叉造成重绑错乱 (I/O 线程 vs 主线程竞态)
         synchronized(decoderLock) {
+            val needRebuild = (config.width != videoWidth) ||
+                (config.height != videoHeight) ||
+                (config.codec != videoCodec)
             videoWidth = config.width
             videoHeight = config.height
             videoCodec = config.codec
+            videoFps = config.fps
+            videoBitrateBps = config.bitrate
             if (decoder.isRunning()) {
-                // 分辨率/编码可能变化: 重建解码器并请求关键帧
-                decoder.stop()
-                adb.sendFrame(ProtocolCodec.encodeRequestIdr())
+                if (needRebuild) {
+                    // 仅当分辨率或编码格式变化时重建解码器, 避免调码率/帧率时闪屏
+                    decoder.stop()
+                    adb.sendFrame(ProtocolCodec.encodeRequestIdr())
+                    maybeStartDecoder()
+                }
+            } else {
+                maybeStartDecoder()
             }
-            maybeStartDecoder()
         }
     }
 

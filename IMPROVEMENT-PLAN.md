@@ -155,10 +155,10 @@
 | 音频转发 | 虚拟屏无声是当前体验短板之一 | 协议预留位已定 |
 | 键盘转发 | ~~`KEY_EVENT (0x23)` 协议定义负载结构 + Android 采集 + Windows 注入~~ **取消（D7：用户不使用平板侧输入）** | - |
 | 完整手写笔 | ~~Android 端按 `toolType` 采集产生 `STYLUS_EVENT`~~ **取消（D7）** | - |
-| 码率自适应闭环 | `VIDEO_STATS` → `BITRATE_ADAPT`（A6 标定后通道已通） | A6 |
+| 码率自适应闭环 | ✅ **已完成（2026-11-30）**。基于 `VIDEO_STATS` 丢帧/队列深度阶梯降码率、连续 3 周期健康后回升至 `baseBitrateBps_` | A6 |
 | AV1 编码 | 更低带宽（需平板 AV1 硬解，握手已上报 supportsAV1） | 无 |
-| 平板端设置 UI | 分辨率/码率/fps 调节界面 | 无 |
-| 多设备支持 | `AdbBridge` 已支持 `-s` 序列号，暴露到脚本参数 | 无 |
+| 平板端设置 UI | ✅ **已完成（2026-11-30）**。新增原生设置弹窗：流参数/解码延迟展示、10–80 Mbps 动态切码率（`BITRATE_ADAPT`）、手动请求 IDR 与断开 | 无 |
+| 多设备支持 | ✅ **已完成（2026-11-30）**。`SessionOptions`/`main.cpp --serial` 及 `start.ps1`/`stop.ps1 -Serial` 全链路打通 | 无 |
 
 ---
 
