@@ -93,6 +93,8 @@ find_path(USS_APP_NVENC_INCLUDE_DIR
     HINTS
         "${USS_NVENC_SDK_DIR}/Interface"
         "${USS_NVENC_SDK_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/nvenc12"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/nvenc"
 )
 if(USS_APP_NVENC_INCLUDE_DIR)
     target_include_directories(uss_app PRIVATE ${USS_APP_NVENC_INCLUDE_DIR})

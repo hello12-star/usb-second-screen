@@ -2,9 +2,77 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Turn an Android tablet into a wired extended monitor for Windows over a USB cable — no Wi-Fi, no local network required.
+Turn an Android tablet into a wired extended monitor for Windows over a single USB cable — no Wi-Fi, no local network required. Supports high refresh rate (90 fps tested), synchronized cursor composition, adaptive bitrate, and in-app settings.
 
-## Architecture
+---
+
+## 1. Requirements
+
+| Item | Requirement | Notes |
+|---|---|---|
+| **Windows PC** | Windows 10 / 11 (x64) | Admin privileges required once to install virtual display driver |
+| **PC GPU** | **NVIDIA GPU** (GTX 10 series or newer) | Uses NVIDIA NVENC hardware encoding |
+| **Android Tablet** | Android 8.0+ (API 26+) with H.265 hardware decode | Supported on most modern tablets |
+| **USB Cable** | **Data-capable USB cable** (USB 3.0+ recommended) | Charge-only cables will not work; plug directly into PC port |
+| **ADB** | `adb.exe` | From [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) |
+
+---
+
+## 2. Quick Start for End Users (No Build Required)
+
+> Download the latest `usb-second-screen-v*.zip` from **[Releases](https://github.com/hello12-star/usb-second-screen/releases)** and extract it to an ASCII path (e.g., `D:\usb-second-screen`).
+
+### Step 1: Install & Configure Virtual-Display-Driver (VDD)
+
+1. Download and install **[Virtual-Display-Driver (VDD)](https://github.com/VirtualDrivers/Virtual-Display-Driver)**.
+2. Open **Device Manager** (`Win + X`) → **Display adapters** and verify **Virtual Display Driver** is enabled.
+3. Right-click Desktop → **Display settings** → select the second display → set Multiple displays to **Extend these displays**.
+4. Set the virtual display resolution to match your tablet's physical resolution (e.g., `2800×2000` or `2560×1600`) to avoid stretching.
+   - *Optional (90 Hz / 120 Hz)*: Add `<resolution><width>2800</width><height>2000</height><refresh_rate>90</refresh_rate></resolution>` to `C:\VirtualDisplayDriver\vdd_settings.xml`, disable & re-enable VDD in Device Manager, then pick 90 Hz in **Advanced display settings**.
+
+### Step 2: Enable USB Debugging & Install the App
+
+1. On your tablet: **Settings → About → tap Build number 7 times** → **Developer options → enable USB debugging**.
+2. Connect via USB cable and tap **Allow** (check *Always allow from this computer*).
+3. Allow background running / disable battery optimization for **USB Second Screen** so the OS does not kill the service.
+4. Install `USBSecondScreen-debug.apk` on your tablet (or pass `-ApkPath` in Step 3 to install automatically).
+
+### Step 3: Launch
+
+Run PowerShell in the extracted folder:
+
+```powershell
+# First run (auto-installs APK and starts at default 90 fps / 40 Mbps)
+.\tools\start.ps1 -ApkPath .\USBSecondScreen-debug.apk
+
+# Subsequent runs (defaults to 90 fps, 40 Mbps, preserves current virtual display resolution)
+.\tools\start.ps1
+```
+
+#### Common Options
+
+| Flag | Default | Description |
+|---|---|---|
+| `-Fps` | `90` | Target frame rate (e.g. `60`, `90`, `120`) |
+| `-Bitrate` | `40m` | Initial target bitrate (e.g. `20m`, `40m`, `60m`) |
+| `-Width` / `-Height` | `0` (unchanged) | Explicitly switch virtual display resolution |
+| `-NoCursor` | off | Disable GPU cursor composition |
+| `-MonitorName` | auto-detect | Explicitly specify display (e.g. `DISPLAY18`) |
+| `-Serial` | first device | Target Android device serial for multi-device setups |
+| `-ApkPath` | empty | Auto-install APK if missing on tablet |
+
+### Step 4: Daily Usage & Stopping
+
+- **Move windows to the tablet**: Drag windows across the screen edge or press **`Win + Shift + Left/Right Arrow`**.
+- **In-app Settings**: Tap the subtle **Settings** button in the top-right corner (or on the bottom bar when idle) to inspect live resolution/fps/decode latency, switch **Target FPS (30/60/90/120 Hz)** & **Bitrate (10–80 Mbps)**, request an IDR keyframe refresh, or disconnect.
+- **Stop**:
+  ```powershell
+  .\tools\stop.ps1
+  ```
+
+---
+
+## 3. Architecture & Measured Performance
 
 ```
 Windows                                                      Android
@@ -12,7 +80,7 @@ Windows                                                      Android
 Virtual Display Driver (VDD)
   │
   ▼
-DXGI Desktop Duplication (GPU cursor composition)
+DXGI Desktop Duplication (Per-Monitor V2 DPI + GPU cursor composition)
   │  ID3D11Texture2D (zero-copy)
   ▼
 NVIDIA NVENC (H.265 / HEVC CBR, low-latency P1)
@@ -23,27 +91,9 @@ TCP (127.0.0.1:27183 video / 27184 control)
 ```
 
 > **Why ADB reverse instead of USB AOA?**
-> Windows automatically binds Android devices to MTP/WPD drivers (`WUDFWpdMtp`), which blocks `WinUsb_Initialize` with `ERROR_NOT_SUPPORTED (50)`. Using `adb reverse` tunnels local TCP over USB without replacing drivers or breaking MTP file transfer. Historical AOA/WinUSB source files (`aoa_host.*`, `usb_transport.*`, `AoaConnection.kt`) are kept for reference only and are **not active** (`USS_USE_ADB_TRANSPORT=1`).
+> Windows automatically binds Android devices to MTP/WPD drivers (`WUDFWpdMtp`), blocking `WinUsb_Initialize` with `ERROR_NOT_SUPPORTED (50)`. `adb reverse` tunnels local TCP over USB without replacing drivers or breaking MTP file transfer. Historical AOA files are kept for reference only and are **inactive**.
 
-## Features & Support Matrix
-
-| Capability | Status | Notes |
-|---|---|---|
-| Wired extended display (Windows → Android) | ✅ Supported | Landscape locked (`screenOrientation="landscape"`) |
-| Hardware encoding & decoding | ✅ Supported | NVIDIA NVENC H.265/HEVC → Android MediaCodec |
-| Mouse cursor overlay | ✅ Supported | GPU cursor composition in DXGI capture; zero frame lag |
-| Auto-reconnect on disconnect | ✅ Supported | Automatic `adb reverse` & handshake recovery |
-| End-to-end latency telemetry | ✅ Supported | Heartbeat RTT + Android `VIDEO_STATS` reported every 5s |
-| Touch input | ⚠️ Defensive only | Not a primary workflow; disabled/untested on tablet |
-| Audio forwarding | ❌ Not supported | — |
-| Keyboard / Stylus forwarding | ❌ Not supported | — |
-| Portrait / Auto-rotation | ❌ Not supported | Locked to landscape |
-| Intel QSV / AMD AMF | ❌ Not supported | NVIDIA GPU (NVENC) required |
-| USB AOA (driverless) | ❌ Inactive | Blocked by Windows MTP driver binding |
-
-## Measured Performance
-
-Measured at **2800×2000 @ 60 fps**, H.265 40 Mbps CBR (`RTX 4060 Laptop` → `OPPO Pad 3`):
+### Measured Latency (2800×2000 @ 60 fps, H.265 40 Mbps CBR, RTX 4060 Laptop → OPPO Pad 3)
 
 | Stage | Latency |
 |---|---|
@@ -52,43 +102,22 @@ Measured at **2800×2000 @ 60 fps**, H.265 40 Mbps CBR (`RTX 4060 Laptop` → `O
 | Android (MediaCodec decode + Surface render) | P50: 36–42 ms / P95: 54–63 ms |
 | **Estimated End-to-End** | **P50: ~46–56 ms / P95: ~64–77 ms** |
 
-Decoder input queue depth remains 0–1 with 0 dropped frames; the ~40 ms decode segment is inherent to MediaCodec hardware decoding + Surface vsync alignment.
+### Capability Matrix
 
-## Prerequisites
+| Capability | Status | Notes |
+|---|---|---|
+| Wired extended display | ✅ Supported | Landscape locked |
+| Hardware encode & decode | ✅ Supported | NVIDIA NVENC H.265 → MediaCodec |
+| Synchronized mouse cursor | ✅ Supported | Per-Monitor V2 DPI, drag/edge-safe, high-contrast I-beam |
+| Adaptive bitrate & latency telemetry | ✅ Supported | Closed-loop via `VIDEO_STATS` & RTT echo |
+| In-app settings UI | ✅ Supported | Live Hz (30/60/90/120) & bitrate (10–80 Mbps) switching |
+| Auto-reconnect & multi-device | ✅ Supported | Automatic `adb reverse` recovery; `-Serial` flag |
+| Audio / Keyboard / Stylus | ❌ Not supported | — |
+| Portrait / QSV / AMF | ❌ Not supported | — |
 
-- **Windows 10/11 (x64)** with an **NVIDIA GPU** supporting NVENC
-- **[Virtual-Display-Driver (VDD)](https://github.com/VirtualDrivers/Virtual-Display-Driver)** (MIT, installed separately; binaries are not bundled in this repo)
-- **Android 8.0+ (API 26+)** tablet with hardware H.265 decoding and **USB Debugging** enabled
-- **ADB (`adb.exe`)** from [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools)
+---
 
-## Quick Start
-
-1. **Install Virtual-Display-Driver (VDD)**
-   Download and install VDD from the [official repository](https://github.com/VirtualDrivers/Virtual-Display-Driver). Make sure the virtual display is enabled in **Device Manager → Display adapters** and set Windows display mode to **Extend these displays**.
-   *(Tip: Set the virtual display resolution to match your tablet's physical resolution, e.g., `2800x2000`, to avoid scaling/stretching.)*
-
-2. **Enable USB Debugging & Install the Android App**
-   - On your tablet: **Settings → About → tap Build number 7 times** → **Developer options → enable USB debugging**.
-   - Connect via USB cable and tap **Allow** on the USB debugging prompt.
-   - Install the APK (`adb install -r app-debug.apk`).
-   - Disable battery optimization / allow background running for **USB Second Screen** so the OS does not kill the foreground service.
-
-3. **Launch**
-   ```powershell
-   .\tools\start.ps1
-   ```
-   Optional flags:
-   ```powershell
-   .\tools\start.ps1 -Fps 60 -Bitrate 40m -Width 2800 -Height 2000
-   .\tools\start.ps1 -NoCursor          # Disable cursor capture
-   .\tools\start.ps1 -MonitorName DISPLAY18
-   ```
-   To stop:
-   ```powershell
-   .\tools\stop.ps1
-   ```
-
-## Building from Source
+## 4. Building from Source
 
 ### Windows (`uss_app.exe`)
 
@@ -110,24 +139,22 @@ cd android
 # Output: android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
+---
+
+## 5. FAQ & Troubleshooting
+
+- **Port already in use / bind failed (`127.0.0.1:27183` / `27184`)**: Run `.\tools\stop.ps1` and retry.
+- **Stuck at "connecting"**: Verify `adb reverse --list` contains `tcp:27183` and `tcp:27184`.
+- **`adb devices` shows `unauthorized` or hangs**: Accept the USB debugging dialog on the tablet. On Windows `adb` hangs, `start.ps1` automatically kills `adb.exe`, deletes `%TEMP%\adb.log`, and restarts the server.
+- **NVENC error `14` or `15` (`NV_ENC_ERR_INVALID_VERSION`)**: Update your NVIDIA driver (bundled `third_party/nvenc12` targets SDK 12.x, tested on driver 566.36+), or pass `-DUSS_NVENC_SDK_DIR`.
+- **Black screen / immediate exit with HDR error**: Disable HDR on the virtual display in **Windows Settings → System → Display**.
+
+---
+
 ## Dependencies & Licenses
 
 | Component | License | Usage |
 |---|---|---|
 | [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | MIT | External virtual display driver (not bundled) |
 | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT | Bundled NVENC header (`third_party/nvenc12`) |
-| Windows SDK | — | D3D11, DXGI, D3DCompiler, Winsock2 (and WinUSB/SetupAPI for inactive AOA code) |
-
-## FAQ & Troubleshooting
-
-- **Port already in use / bind failed (`127.0.0.1:27183` / `27184`)**:
-  Run `.\tools\stop.ps1` to clean up leftover `uss_app.exe` processes and `adb reverse` rules, then retry.
-- **Connection timeout / stuck at "connecting"**:
-  Check `adb reverse --list`. It should show both `tcp:27183` and `tcp:27184`. Ensure `uss_app.exe` is started before or by `start.ps1`.
-- **`adb devices` shows `unauthorized` or times out**:
-  - For `unauthorized`: Unlock the tablet and accept the "Allow USB debugging" dialog.
-  - For `adb` hangs/timeouts on Windows: Kill `adb.exe`, delete the corrupted `%TEMP%\adb.log`, and run `adb start-server` (automated in `start.ps1`).
-- **NVENC initialization fails with error `14` or `15` (`NV_ENC_ERR_INVALID_VERSION`)**:
-  The NVENC header API version (`NVENCAPI_MAJOR_VERSION`) must not exceed what your NVIDIA GPU driver supports. The bundled `third_party/nvenc12` targets SDK 12.x (compatible with drivers such as 566.36+). Update your NVIDIA driver if you encounter version errors, or point `-DUSS_NVENC_SDK_DIR` to a matching SDK.
-- **Black screen or immediate exit with HDR error**:
-  Windows HDR desktops output `R16G16B16A16_FLOAT`, while the capture/NVENC pipeline requires `B8G8R8A8_UNORM`. Disable HDR on the virtual display in **Windows Settings → System → Display**.
+| Windows SDK | — | D3D11, DXGI, D3DCompiler, Winsock2 (inactive AOA code also links WinUSB/SetupAPI) |
