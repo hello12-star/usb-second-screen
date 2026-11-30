@@ -581,12 +581,8 @@ object ProtocolCodec {
         return encodeCtrlFrame(CtrlMsgType.BITRATE_ADAPT.code, body.array())
     }
 
-    /** 构造 FPS_ADAPT 完整帧 (4B u32 LE 目标帧率 fps) */
-    fun encodeFpsAdapt(fps: Int): ByteArray {
-        val body = newLeBuffer(4)
-        body.putInt(fps)
-        return encodeCtrlFrame(CtrlMsgType.FPS_ADAPT.code, body.array())
-    }
+    // 注: FPS_ADAPT (0x33) 协议类型保留, 但平板端不提供 Hz 调整
+    // (Hz 由 PC 端启动参数与虚拟屏刷新率决定), 故不提供编码入口。
 
     // ==================== 无负载消息 (uss_protocol.h 未定义结构体) ====================
 

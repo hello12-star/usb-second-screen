@@ -233,13 +233,10 @@ class ScreenService : Service() {
         return ok
     }
 
-    /** 发送目标帧率调整请求到 PC 端 (单位 fps) */
-    fun requestFps(fps: Int): Boolean {
-        if (fps < 15 || fps > 240) return false
-        val ok = adb.sendFrame(ProtocolCodec.encodeFpsAdapt(fps))
-        if (ok) videoFps = fps
-        return ok
-    }
+    /**
+     * 帧率调整入口已移除 (2026-11-30): Hz 由 PC 端启动参数与虚拟屏刷新率决定,
+     * 平板侧改 Hz 会触发编码器重建且可能高于虚拟屏实际刷新率, 故收敛到 PC 端。
+     */
 
     /** 主动请求 PC 端发送关键帧 (刷新画面) */
     fun requestIdr(): Boolean = adb.sendFrame(ProtocolCodec.encodeRequestIdr())

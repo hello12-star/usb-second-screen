@@ -203,31 +203,35 @@ class MainActivity : Activity() {
         )
     }
 
-    /** 弹出设置面板: 实时流信息 + 动态帧率/码率切换 + 关键帧刷新 */
+    /**
+     * 弹出设置面板: 实时流信息 + 码率切换 + 关键帧刷新。
+     *
+     * 帧率不在此处提供: Hz 由 PC 端启动参数 / 虚拟屏设置决定
+     * (平板侧改 Hz 需要重建编码器且依赖虚拟屏实际刷新率, 故收敛到 PC 端)。
+     * 码率是"目标值": PC 端会自适应逼近该值, 链路/解码受限时可能下调,
+     * 并在 PC 日志中给出告警 —— 弹窗内的说明文字如实告知这一点。
+     */
     private fun showSettingsDialog() {
         val svc = service
         val streamInfo = svc?.getStreamInfo()
         val infoText = streamInfo?.third ?: "未连接 PC 端"
         val currentBps = streamInfo?.first ?: 40_000_000
-        val currentFps = streamInfo?.second ?: 90
 
-        val fpsOptions = intArrayOf(30, 60, 90, 120)
-        val fpsLabels = fpsOptions.map { "$it Hz" }
-        val fpsIdx = fpsOptions.indexOf(currentFps).let { if (it >= 0) it else 2 }
-
-        val bitratesMbps = intArrayOf(10, 20, 40, 60, 80)
-        val bitrateLabels = bitratesMbps.map { "$it Mbps" }
-        val bpsIdx = bitratesMbps.indexOfFirst { it * 1_000_000 == currentBps }
-            .let { if (it >= 0) it else 2 }
+        // 选项 = 常用档位 ∪ 当前生效值 (避免当前值不在列表时, 用户只改其他项
+        // 却意外把码率改成默认档)。单位 Mbps, 升序去重。
+        val currentMbps = Math.round(currentBps / 1_000_000.0).toInt().coerceAtLeast(1)
+        val mbpsOptions = (intArrayOf(10, 20, 40, 60, 80) + currentMbps)
+            .distinct()
+            .sorted()
+        val bitrateLabels = mbpsOptions.map {
+            if (it == currentMbps) "$it Mbps (当前)" else "$it Mbps"
+        }
+        val bpsIdx = mbpsOptions.indexOf(currentMbps).coerceAtLeast(0)
 
         val density = resources.displayMetrics.density
         val pad = (16 * density).toInt()
         val gap = (10 * density).toInt()
 
-        val fpsSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, fpsLabels)
-            setSelection(fpsIdx)
-        }
         val bitrateSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, bitrateLabels)
             setSelection(bpsIdx)
@@ -242,16 +246,17 @@ class MainActivity : Activity() {
                 setPadding(0, 0, 0, gap)
             })
             addView(TextView(context).apply {
-                text = "目标帧率 (Hz)"
-                textSize = 13f
-            })
-            addView(fpsSpinner)
-            addView(TextView(context).apply {
                 text = "目标码率"
                 textSize = 13f
                 setPadding(0, gap, 0, 0)
             })
             addView(bitrateSpinner)
+            addView(TextView(context).apply {
+                text = "PC 端会自动逼近该目标值; 若受 USB 链路或平板解码能力限制," +
+                    "实际生效值可能更低, 并在 PC 日志中提示。"
+                textSize = 11f
+                setPadding(0, gap, 0, 0)
+            })
         }
 
         AlertDialog.Builder(this)
@@ -259,19 +264,11 @@ class MainActivity : Activity() {
             .setView(container)
             .setPositiveButton("应用") { _, _ ->
                 if (svc != null) {
-                    val targetFps = fpsOptions[fpsSpinner.selectedItemPosition]
-                    val targetBps = bitratesMbps[bitrateSpinner.selectedItemPosition] * 1_000_000
-                    var changed = false
-                    if (targetFps != currentFps && svc.requestFps(targetFps)) {
-                        changed = true
-                    }
+                    val targetBps = mbpsOptions[bitrateSpinner.selectedItemPosition] * 1_000_000
                     if (targetBps != currentBps && svc.requestBitrate(targetBps)) {
-                        changed = true
-                    }
-                    if (changed) {
                         Toast.makeText(
                             this,
-                            "已应用: ${targetFps} Hz · ${targetBps / 1_000_000} Mbps",
+                            "已请求目标码率 ${targetBps / 1_000_000} Mbps (PC 端将自适应逼近)",
                             Toast.LENGTH_SHORT
                         ).show()
                     }

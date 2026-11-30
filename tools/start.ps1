@@ -17,7 +17,8 @@
 
 [CmdletBinding()]
 param(
-    [uint32]$Fps = 90,
+    # 0 = 自动跟随虚拟屏当前刷新率 (推荐); 显式传值则强制使用该帧率
+    [uint32]$Fps = 0,
     [string]$Bitrate = '40m',
     [switch]$NoCursor,
     [string]$MonitorName = '',
@@ -264,6 +265,18 @@ try {
     Add-Type -TypeDefinition $modeCode -Language CSharp -ErrorAction Stop
     $before = [UssMode]::Current($chosen)
     Write-Host "      当前: $before"
+    # 帧率默认跟随虚拟屏实际刷新率 (如 2800x2000@60 -> 60)。
+    # 目标帧率高于屏刷新率没有意义, 还会让编码器按更高帧率分配码率。
+    if ($Fps -eq 0) {
+        $m = [regex]::Match($before, '@(\d+)')
+        if ($m.Success) {
+            $Fps = [uint32]$m.Groups[1].Value
+            Write-Host "      帧率跟随虚拟屏: $Fps Hz (可用 -Fps 覆盖)" -ForegroundColor Green
+        } else {
+            $Fps = 60
+            Write-Host "      无法解析刷新率, 帧率回退为 60 Hz" -ForegroundColor Yellow
+        }
+    }
     if ($Width -gt 0 -and $Height -gt 0) {
         if ($before -notmatch "^${Width}x${Height}") {
             $rc = [UssMode]::SetSize($chosen, $Width, $Height)
@@ -281,6 +294,12 @@ try {
     }
 } catch {
     Write-Host "      分辨率校正跳过: $($_.Exception.Message)" -ForegroundColor Yellow
+}
+
+# 兜底: 分辨率探测整体失败时 $Fps 仍为 0, 必须给出有效值 (uss_app 要求 1..480)
+if ($Fps -eq 0) {
+    $Fps = 60
+    Write-Host "      帧率回退为 60 Hz" -ForegroundColor Yellow
 }
 
 # ------------------------------------------------- 3. 清理进程与端口

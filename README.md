@@ -42,10 +42,10 @@ Turn an Android tablet into a wired extended monitor for Windows over a single U
 Run PowerShell in the extracted folder:
 
 ```powershell
-# First run (auto-installs APK and starts at default 90 fps / 40 Mbps)
+# First run (auto-installs APK; fps follows the virtual display's refresh rate, 40 Mbps)
 .\tools\start.ps1 -ApkPath .\USBSecondScreen-debug.apk
 
-# Subsequent runs (defaults to 90 fps, 40 Mbps, preserves current virtual display resolution)
+# Subsequent runs (fps follows the display, 40 Mbps, preserves current virtual display resolution)
 .\tools\start.ps1
 ```
 
@@ -53,7 +53,7 @@ Run PowerShell in the extracted folder:
 
 | Flag | Default | Description |
 |---|---|---|
-| `-Fps` | `90` | Target frame rate (e.g. `60`, `90`, `120`) |
+| `-Fps` | `0` (follow display) | Target frame rate; `0` = use the virtual display's current refresh rate (e.g. `60`, `90`, `120`) |
 | `-Bitrate` | `40m` | Initial target bitrate (e.g. `20m`, `40m`, `60m`) |
 | `-Width` / `-Height` | `0` (unchanged) | Explicitly switch virtual display resolution |
 | `-NoCursor` | off | Disable GPU cursor composition |
@@ -64,7 +64,7 @@ Run PowerShell in the extracted folder:
 ### Step 4: Daily Usage & Stopping
 
 - **Move windows to the tablet**: Drag windows across the screen edge or press **`Win + Shift + Left/Right Arrow`**.
-- **In-app Settings**: Tap the subtle **Settings** button in the top-right corner (or on the bottom bar when idle) to inspect live resolution/fps/decode latency, switch **Target FPS (30/60/90/120 Hz)** & **Bitrate (10–80 Mbps)**, request an IDR keyframe refresh, or disconnect.
+- **In-app Settings**: Tap the subtle **Settings** button in the top-right corner (or on the bottom bar when idle) to inspect live resolution/fps/decode latency, switch the **target bitrate (10–80 Mbps)**, request an IDR keyframe refresh, or disconnect. Frame rate is configured on the PC side (`-Fps`) so it always matches the virtual display's real refresh rate.
 - **Stop**:
   ```powershell
   .\tools\stop.ps1
@@ -110,7 +110,7 @@ TCP (127.0.0.1:27183 video / 27184 control)
 | Hardware encode & decode | ✅ Supported | NVIDIA NVENC H.265 → MediaCodec |
 | Synchronized mouse cursor | ✅ Supported | Per-Monitor V2 DPI, drag/edge-safe, high-contrast I-beam |
 | Adaptive bitrate & latency telemetry | ✅ Supported | Closed-loop via `VIDEO_STATS` & RTT echo |
-| In-app settings UI | ✅ Supported | Live Hz (30/60/90/120) & bitrate (10–80 Mbps) switching |
+| In-app settings UI | ✅ Supported | Live stream info, target bitrate (10–80 Mbps) switching, IDR refresh, disconnect (Hz is configured on the PC side) |
 | Auto-reconnect & multi-device | ✅ Supported | Automatic `adb reverse` recovery; `-Serial` flag |
 | Audio / Keyboard / Stylus | ❌ Not supported | — |
 | Portrait / QSV / AMF | ❌ Not supported | — |

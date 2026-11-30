@@ -1247,6 +1247,12 @@ void Session::onControlMessage(protocol::CtrlMsgType type, const uint8_t* data,
                 static_cast<double>(bitrateBps_) / 1000000.0);
         baseBitrateBps_.store(bitrate);
         healthyStatsStreak_ = 0;
+        congestedStreak_ = 0;
+        lastDownMs_ = 0;                 // 用户新目标: 解除回升驻留
+        lowBitrateSinceMs_ = 0;
+        lowBitrateWarned_ = false;
+        // 用户改码率同样会触发重建/IDR, 给静默期, 避免把自身扰动当成拥塞
+        adaptHoldUntilMs_ = nowUptimeMs() + 20000;
         pendingBitrateBps_.store(bitrate);
         break;
     }
@@ -1334,54 +1340,112 @@ void Session::onControlMessage(protocol::CtrlMsgType type, const uint8_t* data,
             peerQueueDepth_.store(stats.queueDepth);
             peerDroppedFrames_.store(stats.droppedFrames);
 
-            // ---- Phase C: 码率自适应闭环 ----
+            // ---- Phase C: 码率自适应闭环 (带静默期/滞回, 防自激振荡) ----
+            // 真机日志实证: 原实现回升后 5s 内又被下调, 形成 15~20s 的升降循环。
+            // 根因是"改码率 -> 重建编码器 + 强制 IDR -> 大关键帧灌满对端队列 ->
+            // 下一条统计判定拥塞 -> 再降"。以下四条约束切断该正反馈:
+            //   1) 变更后 20s/15s 静默期, 忽略重建与 IDR 造成的瞬时尖峰;
+            //   2) 连续 2 个周期 (10s) 拥塞才下调;
+            //   3) 下调后 60s 内禁止回升;
+            //   4) 长期低于目标时告警一次。
             if (!adaptDroppedBaselineInit_ || stats.droppedFrames < prevAdaptDroppedFrames_) {
                 prevAdaptDroppedFrames_ = stats.droppedFrames;
                 adaptDroppedBaselineInit_ = true;
                 healthyStatsStreak_ = 0;
+                congestedStreak_ = 0;
             } else {
                 const uint32_t deltaDropped = stats.droppedFrames - prevAdaptDroppedFrames_;
                 prevAdaptDroppedFrames_ = stats.droppedFrames;
 
-                const uint32_t current = bitrateBps_.load();
+                const uint32_t current = bitrateBps_;
                 const uint32_t maxBps = baseBitrateBps_.load();
                 const uint32_t minBps = std::max<uint32_t>(4000000u, maxBps / 4u);
+                const uint64_t nowMs = nowUptimeMs();
 
-                if (deltaDropped > 0 || stats.queueDepth >= 4) {
+                if (nowMs < adaptHoldUntilMs_) {
+                    // 静默期: 统计受上一次变更的残余影响, 不参与决策
                     healthyStatsStreak_ = 0;
-                    // 拥塞或对端解码来不及: 阶梯降 25%, 对齐到 1 Mbps
-                    uint32_t nextBps = (current * 3u / 4u / 1000000u) * 1000000u;
-                    if (nextBps < minBps) {
-                        nextBps = minBps;
-                    }
-                    if (nextBps + 1000000u <= current &&
-                        pendingBitrateBps_.load() == 0) {
-                        LogInfo("码率自适应下调: %.2f -> %.2f Mbps "
-                                "(新增丢帧=%u, 对端队列=%u)",
-                                static_cast<double>(current) / 1000000.0,
-                                static_cast<double>(nextBps) / 1000000.0,
-                                deltaDropped,
-                                static_cast<unsigned>(stats.queueDepth));
-                        pendingBitrateBps_.store(nextBps);
-                    }
-                } else if (current < maxBps && stats.queueDepth <= 1 &&
-                           stats.decodeDelayP95Us < 80000u) {
-                    ++healthyStatsStreak_;
-                    if (healthyStatsStreak_ >= 3 && pendingBitrateBps_.load() == 0) {
+                    congestedStreak_ = 0;
+                } else {
+                    const bool congested =
+                        (deltaDropped > 0 || stats.queueDepth >= 4);
+
+                    if (congested) {
                         healthyStatsStreak_ = 0;
-                        const uint32_t step = std::max<uint32_t>(2000000u, maxBps / 8u);
-                        uint32_t nextBps = std::min(maxBps, current + step);
-                        nextBps = (nextBps / 1000000u) * 1000000u;
-                        if (nextBps > maxBps) nextBps = maxBps;
-                        if (nextBps >= current + 1000000u) {
-                            LogInfo("码率自适应回升: %.2f -> %.2f Mbps (连续健康 3 周期)",
-                                    static_cast<double>(current) / 1000000.0,
-                                    static_cast<double>(nextBps) / 1000000.0);
-                            pendingBitrateBps_.store(nextBps);
+                        ++congestedStreak_;
+                        // 需连续 2 个周期确认, 避免单次抖动误判
+                        if (congestedStreak_ >= 2 && current > minBps &&
+                            pendingBitrateBps_.load() == 0) {
+                            uint32_t nextBps = (current * 3u / 4u / 1000000u) * 1000000u;
+                            if (nextBps < minBps) {
+                                nextBps = minBps;
+                            }
+                            if (nextBps + 1000000u <= current) {
+                                LogInfo("码率自适应下调: %.2f -> %.2f Mbps "
+                                        "(新增丢帧=%u, 对端队列=%u, 连续拥塞 %u 周期)",
+                                        static_cast<double>(current) / 1000000.0,
+                                        static_cast<double>(nextBps) / 1000000.0,
+                                        deltaDropped,
+                                        static_cast<unsigned>(stats.queueDepth),
+                                        congestedStreak_);
+                                pendingBitrateBps_.store(nextBps);
+                                adaptHoldUntilMs_ = nowMs + 20000;  // 变更后静默 20s
+                                lastDownMs_ = nowMs;
+                                congestedStreak_ = 0;
+                            }
+                        }
+                    } else {
+                        congestedStreak_ = 0;
+                        const bool healthy =
+                            (stats.queueDepth <= 1 && stats.decodeDelayP95Us < 80000u);
+                        if (healthy) {
+                            ++healthyStatsStreak_;
+                        } else {
+                            healthyStatsStreak_ = 0;
+                        }
+                        // 回升: 连续 3 个健康周期, 且距上次下调 >= 60s (驻留),
+                        // 目标值取自用户设定 (baseBitrateBps_)
+                        const bool holdOk =
+                            (lastDownMs_ == 0 || nowMs - lastDownMs_ >= 60000);
+                        if (current < maxBps && healthyStatsStreak_ >= 3 && holdOk &&
+                            pendingBitrateBps_.load() == 0) {
+                            healthyStatsStreak_ = 0;
+                            const uint32_t step =
+                                std::max<uint32_t>(2000000u, maxBps / 8u);
+                            uint32_t nextBps = std::min(maxBps, current + step);
+                            nextBps = (nextBps / 1000000u) * 1000000u;
+                            if (nextBps > maxBps) {
+                                nextBps = maxBps;
+                            }
+                            if (nextBps >= current + 1000000u) {
+                                LogInfo("码率自适应回升: %.2f -> %.2f Mbps "
+                                        "(连续健康 3 周期, 目标 %.2f Mbps)",
+                                        static_cast<double>(current) / 1000000.0,
+                                        static_cast<double>(nextBps) / 1000000.0,
+                                        static_cast<double>(maxBps) / 1000000.0);
+                                pendingBitrateBps_.store(nextBps);
+                                adaptHoldUntilMs_ = nowMs + 15000;
+                            }
                         }
                     }
-                } else {
-                    healthyStatsStreak_ = 0;
+
+                    // ---- 长期达不到目标: 告警一次 (用户可见的"实在不行"提示) ----
+                    if (current * 10u < maxBps * 7u) {   // 当前 < 目标 70%
+                        if (lowBitrateSinceMs_ == 0) {
+                            lowBitrateSinceMs_ = nowMs;
+                        } else if (!lowBitrateWarned_ &&
+                                   nowMs - lowBitrateSinceMs_ >= 60000) {
+                            lowBitrateWarned_ = true;
+                            LogWarn("码率自适应已持续 60s 低于目标: 当前 %.1f / 目标 %.1f Mbps。"
+                                    "可能受平板解码能力或 USB 链路限制; 若画面仍不流畅, "
+                                    "建议降低分辨率或调低 --bitrate 目标值",
+                                    static_cast<double>(current) / 1000000.0,
+                                    static_cast<double>(maxBps) / 1000000.0);
+                        }
+                    } else {
+                        lowBitrateSinceMs_ = 0;
+                        lowBitrateWarned_ = false;
+                    }
                 }
             }
         }

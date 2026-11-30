@@ -214,10 +214,20 @@ private:
     std::atomic<uint32_t> peerDroppedFrames_{0};    // Android 累计丢帧
 
     // ---- 码率自适应闭环 (worker 线程基于 VIDEO_STATS 评估) ----
+    // 防自激振荡 (2026-11-30 真机日志实证: 回升后 5s 内又被下调):
+    //  1) 每次变更后进入静默期, 忽略重建/IDR 造成的瞬时拥塞;
+    //  2) 连续 2 个统计周期 (10s) 拥塞才下调;
+    //  3) 下调后 60s 内不允许回升;
+    //  4) 长期低于目标时输出一次警告 (而非无限静默降速)。
     std::atomic<uint32_t> baseBitrateBps_{0};       // 用户设定的目标码率上限
     bool adaptDroppedBaselineInit_ = false;
     uint32_t prevAdaptDroppedFrames_ = 0;
-    uint32_t healthyStatsStreak_ = 0;
+    uint32_t healthyStatsStreak_ = 0;               // 连续健康周期数 (回升用)
+    uint32_t congestedStreak_ = 0;                  // 连续拥塞周期数 (下调用)
+    uint64_t adaptHoldUntilMs_ = 0;                 // 变更后静默期截止 (uptime ms)
+    uint64_t lastDownMs_ = 0;                       // 上次下调时刻 (回升驻留用)
+    uint64_t lowBitrateSinceMs_ = 0;                // 低于目标的起始时刻 (0=正常)
+    bool lowBitrateWarned_ = false;                 // 本次低码率是否已告警
 
     std::mutex linkMutex_;
     std::condition_variable linkCv_;

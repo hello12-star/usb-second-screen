@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.3.1] - 2026-12-01
+
+### Fixes
+- **Adaptive Bitrate Oscillation**: The Phase C loop could step up and be forced back down within 5 seconds on real hardware (each change rebuilds the encoder and forces an IDR, whose keyframe spike then looked like congestion). Added a post-change silence window (20 s down / 15 s up), two-consecutive-window congestion confirmation, a 60 s hold-down before recovery, and a one-shot warning when the effective bitrate stays below 70 % of the user target for 60 s.
+- **Frame Rate Control Consolidated on PC**: The tablet settings dialog no longer offers an Hz selector (Hz is determined by the PC launch parameter and the virtual display's actual refresh rate). `FPS_ADAPT (0x33)` remains defined but is no longer sent by the app.
+- **`tools/start.ps1` Default FPS**: `-Fps` now defaults to `0` = follow the virtual display's current refresh rate (falling back to 60 if it cannot be parsed), instead of a hard-coded 90 on 60 Hz panels.
+- **Settings Dialog Bitrate List**: The current effective bitrate is now always present in the dropdown, so applying an unrelated change can no longer silently reset the target to a default preset.
+
+### CI / Release
+- `v0.3.0` tag pointed at a commit whose CI could not build (missing bundled NVENC include hint, non-executable `gradlew`), so the Release workflow produced no assets. `v0.3.1` is tagged on the fixed commit and republished.
+
 ## [v0.3.0] - 2026-11-30
 
 ### Features & Improvements
