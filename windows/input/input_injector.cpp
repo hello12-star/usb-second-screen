@@ -123,13 +123,27 @@ inline INT32 TiltToWin32(float deg) {
     return static_cast<INT32>(lroundf(c));
 }
 
-// 触摸触点面积: 以 pixel 为中心的正方形 RECT
+// 触摸触点面积: 以 pixel 为中心的正方形 RECT。
+// A2 修复: 钳制到虚拟桌面范围。屏幕边缘/四角的触点矩形原样生成会越出桌面,
+// InjectTouchInput 可能因 rcContact 越界拒绝整帧 (ERROR_INVALID_PARAMETER),
+// 表现为滚动条/任务栏/四角触摸"失灵"。
 inline RECT MakeContactRect(POINT center, int halfSize) {
     RECT rc;
     rc.left   = center.x - halfSize;
     rc.top    = center.y - halfSize;
     rc.right  = center.x + halfSize;
     rc.bottom = center.y + halfSize;
+
+    const int vsLeft = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vsTop  = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vsW    = ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int vsH    = ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (vsW > 0 && vsH > 0) {
+        if (rc.left   < vsLeft)       rc.left   = vsLeft;
+        if (rc.top    < vsTop)        rc.top    = vsTop;
+        if (rc.right  > vsLeft + vsW) rc.right  = vsLeft + vsW;
+        if (rc.bottom > vsTop + vsH)  rc.bottom = vsTop + vsH;
+    }
     return rc;
 }
 
@@ -759,6 +773,11 @@ InjectStatus InputInjector::InjectPenEvent(const protocol::StylusEvent& ev) {
     pen.pointerInfo.ptPixelLocationRaw = rel;
 
     // ---- pointerFlags 状态机 ----
+    // A2 修复: 先把目标状态算到局部变量, 注入成功后再提交 m_penInContact。
+    // 原实现"先改状态后注入", 一旦 InjectSyntheticPointerInput 失败, 状态已变,
+    // 下一帧会发出没有前序 DOWN 的 UPDATE 或重复 DOWN, 被 API 连续拒绝,
+    // 笔输入失效直到重置 (与触摸路径"成功后才释放槽位"的正确写法对齐)。
+    bool willBeInContact = m_penInContact;
     if (isDown || (isMove && m_penInContact) || (tip && !isUp && !isCancel && !isHover)) {
         pen.pointerInfo.pointerFlags =
             POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
@@ -767,16 +786,16 @@ InjectStatus InputInjector::InjectPenEvent(const protocol::StylusEvent& ev) {
         } else {
             pen.pointerInfo.pointerFlags |= POINTER_FLAG_UPDATE;
         }
-        m_penInContact = true;
+        willBeInContact = true;
     } else if (isUp || isCancel) {
         pen.pointerInfo.pointerFlags = isCancel
             ? (POINTER_FLAG_UP | POINTER_FLAG_CANCELED)
             : POINTER_FLAG_UP;
-        m_penInContact = false;
+        willBeInContact = false;
     } else {
         // HOVER 或 无接触的 MOVE: 保持悬停
         pen.pointerInfo.pointerFlags = POINTER_FLAG_INRANGE | POINTER_FLAG_UPDATE;
-        m_penInContact = false;
+        willBeInContact = false;
     }
 
     // 桶形按钮对应的次级按钮标志 (PEN 文档: 笔在接触状态下按桶形键时置 SECONDBUTTON)
@@ -807,9 +826,12 @@ InjectStatus InputInjector::InjectPenEvent(const protocol::StylusEvent& ev) {
     ::SetLastError(0);
     if (!::InjectSyntheticPointerInput(m_penDevice, &typeInfo, 1)) {
         m_lastError = ::GetLastError();
+        // 注入失败: m_penInContact 保持原值 (A2), 下一帧按真实状态重新组织标志
         return InjectStatus{ InjectResult::ApiFailure, m_lastError };
     }
 
+    // 注入成功后才提交状态 (A2)
+    m_penInContact = willBeInContact;
     m_penLastPixel = px;
     m_penHasLastPixel = true;
     m_lastError = 0;
@@ -840,16 +862,19 @@ InjectStatus InputInjector::MouseMoveTo(const POINT& pt) {
 }
 
 InjectStatus InputInjector::MouseButton(bool down) {
-    // 先更新状态再发送: SendInput 成功后系统立即处于该状态
-    m_mouseButtonDown = down;
-
     INPUT in{};
     in.type = INPUT_MOUSE;
     in.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
     in.mi.mouseData = 0;
     in.mi.time = 0;
     in.mi.dwExtraInfo = 0;
-    return SendMouseInputs(&in, 1);
+    const InjectStatus st = SendMouseInputs(&in, 1);
+    // A2 修复: 注入成功后才提交状态。SendInput 失败 (如 UIPI 拦截) 时保持
+    // m_mouseButtonDown 与系统真实状态一致, 避免后续 wantDown/wantUp 判断偏移。
+    if (st.Ok()) {
+        m_mouseButtonDown = down;
+    }
+    return st;
 }
 
 InjectStatus InputInjector::InjectMouseFromTouch(const protocol::TouchEvent& ev) {
@@ -887,23 +912,29 @@ InjectStatus InputInjector::InjectMouseFromTouch(const protocol::TouchEvent& ev)
 
     FillAbsoluteMove(inputs[n++], px);
 
+    bool buttonState = m_mouseButtonDown;
     if (wantDown) {
-        if (!m_mouseButtonDown) {
+        if (!buttonState) {
             INPUT& btn = inputs[n++];
             btn.type = INPUT_MOUSE;
             btn.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-            m_mouseButtonDown = true;
+            buttonState = true;
         }
     } else if (wantUp) {
-        if (m_mouseButtonDown) {
+        if (buttonState) {
             INPUT& btn = inputs[n++];
             btn.type = INPUT_MOUSE;
             btn.mi.dwFlags = MOUSEEVENTF_LEFTUP;
-            m_mouseButtonDown = false;
+            buttonState = false;
         }
     }
 
-    return SendMouseInputs(inputs, n);
+    const InjectStatus st = SendMouseInputs(inputs, n);
+    // A2 修复: 批次整体成功才提交按键状态, 失败时保持与系统真实状态一致
+    if (st.Ok()) {
+        m_mouseButtonDown = buttonState;
+    }
+    return st;
 }
 
 InjectStatus InputInjector::InjectMouseFromStylus(const protocol::StylusEvent& ev) {

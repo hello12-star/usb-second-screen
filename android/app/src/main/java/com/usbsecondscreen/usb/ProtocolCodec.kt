@@ -122,7 +122,9 @@ data class HandshakeResponse(
 /** 心跳 (Heartbeat) 负载 */
 data class Heartbeat(
     val timestamp: Long,        // ms
-    val direction: Int,         // 0=PC→Android, 1=Android→PC
+    // 0=PC→Android, 1=Android→PC(自主心跳),
+    // 2=Android→PC(回显 PC 心跳: timestamp 原样返回, 供 PC 端测 RTT, A6)
+    val direction: Int,
 )
 
 /** 视频配置 (VideoConfig) 负载 */
@@ -193,6 +195,14 @@ data class CursorPos(
     val visible: Boolean,
 )
 
+/** 解码统计 (VIDEO_STATS) 负载: Android 每 5s 回传, 供 PC 端合成端到端延迟估计 (A6) */
+data class VideoStats(
+    val decodeDelayP50Us: Int,  // 「帧到达 → 渲染完成」P50 (us, Android 本地时钟)
+    val decodeDelayP95Us: Int,  // 同上 P95
+    val queueDepth: Int,        // 当前解码输入队列深度 (帧)
+    val droppedFrames: Int,     // 累计丢帧数 (队列溢出 + 输入缓冲不可用)
+)
+
 /** 视频帧头 (VideoFrameHeader): 含与画面同帧的指针坐标 */
 data class VideoFrameHeader(
     val pts: Long,              // us
@@ -239,6 +249,7 @@ object ProtocolCodec {
     private const val STYLUS_EVENT_PAYLOAD = 34         // 8+1+6*4+1
     private const val SCROLL_EVENT_PAYLOAD = 24         // 8+4*4
     private const val CURSOR_POS_PAYLOAD = 5            // 2+2+1
+    private const val VIDEO_STATS_PAYLOAD = 13          // 4+4+1+4
     private const val TOUCH_EVENT_FIXED_PAYLOAD = 11    // 8+1+1+1 (含 actionIndex)
     private const val TOUCH_CONTACT_PAYLOAD = 20        // 4+4*4
 
@@ -548,6 +559,18 @@ object ProtocolCodec {
             y = buf.short.toInt(),
             visible = (buf.get().toInt() and 0xFF) != 0
         )
+    }
+
+    // ==================== 解码统计 (A6 延迟标定) ====================
+
+    /** 构造 VIDEO_STATS 完整帧 (Android → Windows, 经 sendFrame 发送) */
+    fun encodeVideoStats(msg: VideoStats): ByteArray {
+        val body = newLeBuffer(VIDEO_STATS_PAYLOAD)
+        body.putInt(msg.decodeDelayP50Us)
+        body.putInt(msg.decodeDelayP95Us)
+        body.put(msg.queueDepth.toByte())
+        body.putInt(msg.droppedFrames)
+        return encodeCtrlFrame(CtrlMsgType.VIDEO_STATS.code, body.array())
     }
 
     // ==================== 无负载消息 (uss_protocol.h 未定义结构体) ====================

@@ -163,6 +163,9 @@ private:
     ComPtr<ID3D11Texture2D> m_copyTexture;
     uint32_t m_copyW = 0;
     uint32_t m_copyH = 0;
+    // 拷贝纹理实际格式 (格式守卫用, IMPROVEMENT-PLAN A1):
+    // 运行中源格式变化 (如中途开启 HDR) 时与 srcDesc.Format 比对拦截。
+    DXGI_FORMAT m_copyFormat = DXGI_FORMAT_UNKNOWN;
     // 诊断: 全屏 CopyResource 耗时统计
     int64_t m_copyUsSum = 0;
     uint64_t m_copyCount = 0;

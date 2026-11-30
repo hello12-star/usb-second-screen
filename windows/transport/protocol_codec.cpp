@@ -18,6 +18,7 @@ constexpr uint16_t kHandshakeRequestLen  = 19;  // 1+1+4+4+4+1+4
 constexpr uint16_t kHandshakeResponseLen = 17;  // 1+1+1+4+4+4+1+1
 constexpr uint16_t kHeartbeatLen         = 9;   // 8+1
 constexpr uint16_t kVideoConfigLen       = 18;  // 4+4+4+4+1+1
+constexpr uint16_t kVideoStatsLen        = 13;  // 4+4+1+4
 constexpr uint16_t kOrientationChangeLen = 10;  // 2+4+4
 constexpr uint16_t kStylusEventLen       = 34;  // 8+1+(6*4)+1
 constexpr uint16_t kScrollEventLen       = 24;  // 8+(4*4)
@@ -350,6 +351,31 @@ bool decodeVideoConfig(const uint8_t* data, size_t size, protocol::VideoConfig& 
            getU32LE(data, size, offset, out.fps) &&
            getU8(data, size, offset, out.codec) &&
            getU8(data, size, offset, out.lowLatency);
+}
+
+// ==================== 解码统计 (A6 延迟标定) ====================
+
+std::vector<uint8_t> encodeVideoStats(const protocol::VideoStats& msg) {
+    std::vector<uint8_t> body;
+    body.reserve(kVideoStatsLen);
+    putU32LE(body, msg.decodeDelayP50Us);
+    putU32LE(body, msg.decodeDelayP95Us);
+    putU8(body, msg.queueDepth);
+    putU32LE(body, msg.droppedFrames);
+    return makeCtrlFrame(CtrlMsgType::VIDEO_STATS, body);
+}
+
+bool decodeVideoStats(const uint8_t* data, size_t size, protocol::VideoStats& out) {
+    if (!beginCtrlFrame(data, size, CtrlMsgType::VIDEO_STATS, kVideoStatsLen)) {
+        return false;
+    }
+    out.header.type = static_cast<uint8_t>(CtrlMsgType::VIDEO_STATS);
+    out.header.length = kVideoStatsLen;
+    size_t offset = sizeof(protocol::CtrlHeader);
+    return getU32LE(data, size, offset, out.decodeDelayP50Us) &&
+           getU32LE(data, size, offset, out.decodeDelayP95Us) &&
+           getU8(data, size, offset, out.queueDepth) &&
+           getU32LE(data, size, offset, out.droppedFrames);
 }
 
 // ==================== 旋转变化 ====================

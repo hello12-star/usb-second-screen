@@ -140,10 +140,15 @@ struct HandshakeResponse {
 };
 
 // ---- 心跳 (HEARTBEAT) ----
+// direction 语义 (A6 扩展):
+//   0 = PC → Android (PC 周期心跳, timestamp 为 PC GetTickCount64 毫秒)
+//   1 = Android → PC (Android 自主周期心跳, timestamp 为 Android epoch 毫秒)
+//   2 = Android → PC (对 PC 心跳的【回显】: timestamp 原样返回 PC 发送值,
+//       PC 端以 (当前 uptime - 回显值) 计算 RTT, 用于端到端延迟标定)
 struct Heartbeat {
     CtrlHeader header;
     uint64_t timestamp;     // 发送方时间戳 (ms)
-    uint8_t  direction;     // 0=PC→Android, 1=Android→PC
+    uint8_t  direction;     // 0=PC→Android, 1=Android→PC, 2=Android→PC(回显)
 };
 
 // ---- 视频配置 (CONFIG_VIDEO) ----
@@ -243,6 +248,18 @@ struct CursorPos {
     uint8_t  visible;       // 0=隐藏, 1=可见
 };
 
+// ---- 解码统计 (VIDEO_STATS, Android → PC) ----
+// Android 端每 5s 回传的解码侧统计, 供 PC 端合成端到端延迟估计 (A6)。
+// decodeDelay = 「帧到达 Android → releaseOutputBuffer 渲染完成」的本地时钟差,
+// 取最近 300 帧滑动窗口的 P50/P95。
+struct VideoStats {
+    CtrlHeader header;
+    uint32_t decodeDelayP50Us;   // 渲染延迟 P50 (us)
+    uint32_t decodeDelayP95Us;   // 渲染延迟 P95 (us)
+    uint8_t  queueDepth;         // 当前解码输入队列深度 (帧)
+    uint32_t droppedFrames;      // 累计丢帧数 (队列溢出 + 输入缓冲不可用)
+};  // 负载 = 4+4+1+4 = 13 字节
+
 // ---- 视频帧格式 (数据通道) ----
 // [PTS(8B)] [Flags(1B)] [Size(4B)] [CursorX(2B)] [CursorY(2B)] [CursorVisible(1B)] [Payload]
 // Total = 18 + Size
@@ -269,6 +286,11 @@ struct VideoFrameHeader {
 // ==================== 协议常量 ====================
 constexpr uint16_t CTRL_MSG_MAX_SIZE = 1024;  // 控制消息最大尺寸
 constexpr uint32_t VIDEO_HEADER_SIZE = sizeof(VideoFrameHeader);  // 18 bytes
+
+// 视频单帧负载安全上限 (IMPROVEMENT-PLAN A4): 防止解析错位导致超大分配/OOM。
+// 与 Android 端 ProtocolCodec.MAX_VIDEO_PAYLOAD 保持一致 (8MB), 消除
+// "解复用可交付 (≤8MB) 却被解码器输入上限 (原 4MB) 丢弃"的暗区。
+constexpr uint32_t MAX_VIDEO_PAYLOAD = 8u * 1024u * 1024u;
 
 } // namespace protocol
 } // namespace uss

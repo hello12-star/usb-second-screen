@@ -7,9 +7,11 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Surface
 import com.usbsecondscreen.usb.FrameFlag
+import com.usbsecondscreen.usb.ProtocolCodec
 import java.io.IOException
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 
 /**
  * MediaCodec 硬件视频解码器 (低延迟)。
@@ -84,11 +86,19 @@ class VideoDecoder(private val listener: Listener) {
          */
         private const val DEQUEUE_TIMEOUT_US = 2_000L
 
-        /** MediaFormat KEY_MAX_INPUT_SIZE: 单帧输入上限, 覆盖 4K 关键帧 */
-        private const val MAX_INPUT_SIZE = 4 * 1024 * 1024
+        /**
+         * MediaFormat KEY_MAX_INPUT_SIZE: 单帧输入上限。
+         * A4: 与解复用上限 ProtocolCodec.MAX_VIDEO_PAYLOAD 同源 (8MB)。
+         * 原值 4MB 会造成"解复用可交付 (≤8MB) 却因容量不足被解码器丢弃"的暗区,
+         * 高码率/4K IDR 突发时触发"丢关键帧 → 请求 IDR → 再丢"循环。
+         */
+        private const val MAX_INPUT_SIZE = ProtocolCodec.MAX_VIDEO_PAYLOAD
 
         /** 等待新帧的轮询间隔 (ms) */
         private const val FRAME_WAIT_MS = 20L
+
+        /** A6 渲染延迟滑动窗口样本数 (约 5s @60fps) */
+        private const val RENDER_DELAY_SAMPLES = 300
 
         /**
          * 解码器探测: 系统是否存在指定 MIME 的解码器
@@ -103,8 +113,9 @@ class VideoDecoder(private val listener: Listener) {
         }
     }
 
-    /** 待解码帧 (输入队列元素) */
-    private class FrameData(val pts: Long, val flags: Int, val data: ByteArray)
+    /** 待解码帧 (输入队列元素); arrivalUs 为 A6 延迟标定的到达时刻 (System.nanoTime us) */
+    private class FrameData(val pts: Long, val flags: Int, val data: ByteArray,
+                            val arrivalUs: Long)
 
     private val lock = Object()
     private val pendingFrames = ArrayDeque<FrameData>()
@@ -116,6 +127,13 @@ class VideoDecoder(private val listener: Listener) {
     @Volatile private var codec: MediaCodec? = null
     @Volatile private var currentMime: String? = null
     private var decodeThread: Thread? = null
+
+    // ---- A6 延迟标定: 「帧到达 → 渲染完成」延迟统计 ----
+    // pts → 到达时刻 的映射有界 (异常错位时整表清空, pts 单调递增不会碰撞);
+    // 渲染延迟取最近 RENDER_DELAY_SAMPLES 帧的滑动窗口求 P50/P95。
+    private val statsLock = Any()
+    private val arrivalByPts = HashMap<Long, Long>(64)
+    private val renderDelaysUs = ArrayDeque<Long>()
 
     /** 实际使用的编码格式 (经降级探测后), 未启动时为 null */
     val activeMime: String? get() = currentMime
@@ -210,10 +228,12 @@ class VideoDecoder(private val listener: Listener) {
 
     /**
      * 送入一帧编码数据 (Annex-B NAL), 非阻塞。
-     * 输入队列 ≤ 2 帧; 满时丢弃最旧帧、保留最新帧 (丢旧追新)。
+     * 输入队列 ≤ 8 帧; 满时丢弃最旧帧、保留最新帧 (丢旧追新)。
      * flags 使用 [FrameFlag] 位: KEY_FRAME / CONFIG_FRAME / END_OF_STREAM。
+     * @param arrivalUs A6 延迟标定: 帧到达 Android 的时刻 (System.nanoTime()/1000),
+     *                  由调用方在 I/O 线程尽早取值
      */
-    fun feedFrame(pts: Long, flags: Int, data: ByteArray) {
+    fun feedFrame(pts: Long, flags: Int, data: ByteArray, arrivalUs: Long) {
         if (!running) {
             if (fedCount.get() < 4) android.util.Log.d("USS-Dec", "feedFrame 丢弃: running=false")
             return
@@ -229,10 +249,59 @@ class VideoDecoder(private val listener: Listener) {
                 droppedFrames.incrementAndGet()
                 if (dropped.flags and FrameFlag.KEY_FRAME != 0) lostKeyFrame = true
             }
-            pendingFrames.addLast(FrameData(pts, flags, data))
+            pendingFrames.addLast(FrameData(pts, flags, data, arrivalUs))
             lock.notifyAll()
         }
+        synchronized(statsLock) {
+            if (arrivalByPts.size >= 64) arrivalByPts.clear()
+            arrivalByPts[pts] = arrivalUs
+        }
         if (lostKeyFrame) listener.onKeyFrameLost()
+    }
+
+    // ==================== A6 延迟标定 ====================
+
+    /** 渲染完成时计算「到达 → 渲染」延迟并进滑窗 (按 pts 关联到达时刻) */
+    private fun recordRenderDelay(pts: Long) {
+        val nowUs = System.nanoTime() / 1000
+        synchronized(statsLock) {
+            val arrival = arrivalByPts.remove(pts) ?: return
+            val delay = (nowUs - arrival).coerceAtLeast(0L)
+            renderDelaysUs.addLast(delay)
+            if (renderDelaysUs.size > RENDER_DELAY_SAMPLES) {
+                renderDelaysUs.removeFirst()
+            }
+        }
+    }
+
+    /** 最近窗口内渲染延迟 P50 (us); 无样本返回 0 */
+    fun renderDelayP50Us(): Int = renderDelayPercentile(0.5)
+
+    /** 最近窗口内渲染延迟 P95 (us); 无样本返回 0 */
+    fun renderDelayP95Us(): Int = renderDelayPercentile(0.95)
+
+    private fun renderDelayPercentile(fraction: Double): Int = synchronized(statsLock) {
+        if (renderDelaysUs.isEmpty()) return 0
+        // java.util.ArrayDeque 无 toLongArray(), 手写拷贝后排序取分位数
+        val sorted = LongArray(renderDelaysUs.size)
+        var i = 0
+        for (v in renderDelaysUs) {
+            sorted[i++] = v
+        }
+        sorted.sort()
+        val idx = (fraction * (sorted.size - 1)).roundToInt()
+        sorted[idx].toInt()
+    }
+
+    /** 当前解码输入队列深度 (帧) */
+    fun pendingFrameCount(): Int = synchronized(lock) { pendingFrames.size }
+
+    /** 清空 A6 统计状态 (解码器重建/flush 时调用, 避免跨会话混入陈旧样本) */
+    private fun resetDelayStats() {
+        synchronized(statsLock) {
+            arrivalByPts.clear()
+            renderDelaysUs.clear()
+        }
     }
 
     // ==================== 码流完整性诊断 (临时, 定位花屏) ====================
@@ -342,6 +411,7 @@ class VideoDecoder(private val listener: Listener) {
     /** 清空积压帧并 flush 解码器 (分辨率/码流切换时使用) */
     fun flush() {
         synchronized(lock) { pendingFrames.clear() }
+        resetDelayStats()   // A6: 被丢弃的帧不再参与延迟统计
         try {
             codec?.flush()
         } catch (_: IllegalStateException) {
@@ -365,6 +435,7 @@ class VideoDecoder(private val listener: Listener) {
             lock.notifyAll()
             pendingFrames.clear()
         }
+        resetDelayStats()   // A6: 重建后从零开始统计, 避免跨会话陈旧样本
         try {
             decodeThread?.join(1000)
         } catch (_: InterruptedException) {
@@ -508,6 +579,8 @@ class VideoDecoder(private val listener: Listener) {
                 // 输出渲染到 Surface, 不需要访问输出 ByteBuffer
                 decoder.releaseOutputBuffer(index, render)
                 if (render) {
+                    // A6: 先记延迟样本再回调 (此刻渲染已提交到 Surface)
+                    recordRenderDelay(info.presentationTimeUs)
                     listener.onFrameRendered(info.presentationTimeUs)
                 }
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {

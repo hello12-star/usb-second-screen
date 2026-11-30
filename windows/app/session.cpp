@@ -630,8 +630,20 @@ bool Session::performHandshake(std::string* error) {
 
     if (response.status != 0) {
         char buffer[256];
-        std::snprintf(buffer, sizeof(buffer),
-                      "对端拒绝握手: status=%u (0=OK, 1=版本不匹配, 2=错误)", response.status);
+        if (response.status == 1) {
+            // Android 端在 protoMajor 不一致时回 status=1 (IMPROVEMENT-PLAN A3)
+            std::snprintf(buffer, sizeof(buffer),
+                          "握手被拒: 协议版本不匹配 (本端 v%u.%u, 对端 v%u.%u), "
+                          "请将两端升级到相同协议版本",
+                          static_cast<unsigned>(protocol::PROTOCOL_VERSION_MAJOR),
+                          static_cast<unsigned>(protocol::PROTOCOL_VERSION_MINOR),
+                          static_cast<unsigned>(response.protoMajor),
+                          static_cast<unsigned>(response.protoMinor));
+        } else {
+            std::snprintf(buffer, sizeof(buffer),
+                          "对端拒绝握手: status=%u (0=OK, 1=版本不匹配, 2=错误)",
+                          response.status);
+        }
         if (error != nullptr) {
             *error = buffer;
         }
@@ -924,6 +936,19 @@ int Session::run() {
         }
         captureErrors = 0;
 
+        // ---- 采集纹理格式守卫 (IMPROVEMENT-PLAN A1) ----
+        // HDR 桌面 (R16G16B16A16_FLOAT) 与 NVENC 输入 (B8G8R8A8_UNORM) 格式
+        // 不一致时 CopyResource 静默失败, 表现为"日志全绿、画面全黑"。
+        // 这里显式拒绝并给出可读原因, 避免用户对黑屏无从排查。
+        if (frame.format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+            capture_.ReleaseFrame();
+            LogError("采集纹理格式不受支持: 0x%08X (预期 DXGI_FORMAT_B8G8R8A8_UNORM)。"
+                     "常见原因: 系统开启了 HDR, 请关闭 HDR 后重试。",
+                     static_cast<unsigned int>(frame.format));
+            fatalError_ = true;
+            break;
+        }
+
         // ---- 分辨率变化检查 (显示器设置变更 / 旋转): 重建后再编码 ----
         //
         // 重要: 必须用「实际捕获帧的尺寸」而非 capture_.GetWidth()/GetHeight()。
@@ -1125,6 +1150,23 @@ void Session::logStats(int64_t nowUsValue) {
                 static_cast<unsigned long long>(capture_.GetThrottleDropCount()),
                 static_cast<unsigned long long>(statsRateLimited_));
     }
+    // ---- 端到端延迟估计 (A6): PC 段(编码+发送) + 链路(RTT/2) + Android 段(渲染) ----
+    // 三段来自不同时钟域, 只能分段测量求和; P95 用 Android 段的 P95 近似。
+    {
+        const double pcMs =
+            (profEncodeCount_ ? (profEncodeUs_ / 1000.0 / profEncodeCount_) : 0.0) +
+            (profSendCount_ ? (profSendUs_ / 1000.0 / profSendCount_) : 0.0);
+        const double linkMs = rttSeen_.load() ? (rttEmaUs_.load() / 2000.0) : 0.0;
+        const double aP50Ms = peerDecodeP50Us_.load() / 1000.0;
+        const double aP95Ms = peerDecodeP95Us_.load() / 1000.0;
+        LogInfo("  延迟: PC段(编码+发送) %.1fms + 链路(RTT/2) %.1fms + 解码 P50 %.1fms / "
+                "P95 %.1fms => 端到端估计 %.0f / %.0f ms (P50/P95), 对端队列 %u, 对端累计丢帧 %u",
+                pcMs, linkMs, aP50Ms, aP95Ms,
+                pcMs + linkMs + aP50Ms, pcMs + linkMs + aP95Ms,
+                static_cast<unsigned>(peerQueueDepth_.load()),
+                static_cast<unsigned>(peerDroppedFrames_.load()));
+    }
+
     profAcquireUs_ = 0;
     profAcquireCount_ = 0;
     profEncodeUs_ = 0;
@@ -1182,6 +1224,18 @@ void Session::onControlMessage(protocol::CtrlMsgType type, const uint8_t* data,
         if (codec::decodeHeartbeat(data, length, peerHeartbeat)) {
             peerHeartbeatSeen_.store(true);
             peerLastHeartbeatMs_.store(peerHeartbeat.timestamp);
+            // A6: direction=2 是对端对我方心跳的回显 (timestamp 为我方发送时的
+            // GetTickCount64 值), 差值即 RTT; 以 EMA (alpha=1/4) 平滑。
+            if (peerHeartbeat.direction == 2) {
+                const uint64_t now = nowUptimeMs();
+                if (now >= peerHeartbeat.timestamp) {
+                    const uint64_t rttUs = (now - peerHeartbeat.timestamp) * 1000ULL;
+                    const uint64_t prev =
+                        rttSeen_.load() ? rttEmaUs_.load() : rttUs;
+                    rttEmaUs_.store(static_cast<uint32_t>((prev * 3 + rttUs) / 4));
+                    rttSeen_.store(true);
+                }
+            }
         }
         break;
     }
@@ -1277,9 +1331,17 @@ void Session::onControlMessage(protocol::CtrlMsgType type, const uint8_t* data,
         inputEventCount_.fetch_add(1);
         break;
 
-    case protocol::CtrlMsgType::VIDEO_STATS:
-        // 对端解码统计: 当前忽略 (Phase 2 用于码率自适应决策)
+    case protocol::CtrlMsgType::VIDEO_STATS: {
+        // A6: 对端解码侧延迟统计 (每 5s 一条), 存原子量供 logStats 合成端到端估计
+        protocol::VideoStats stats{};
+        if (codec::decodeVideoStats(data, length, stats)) {
+            peerDecodeP50Us_.store(stats.decodeDelayP50Us);
+            peerDecodeP95Us_.store(stats.decodeDelayP95Us);
+            peerQueueDepth_.store(stats.queueDepth);
+            peerDroppedFrames_.store(stats.droppedFrames);
+        }
         break;
+    }
 
     default:
         LogWarn("收到未知控制消息: 0x%02X (帧长 %u)", static_cast<unsigned int>(type),

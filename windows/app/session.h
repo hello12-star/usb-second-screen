@@ -208,6 +208,14 @@ private:
     std::atomic<bool> peerHeartbeatSeen_{false};    // 是否收到过对端心跳
     std::atomic<uint64_t> peerLastHeartbeatMs_{0};  // 对端最近心跳时间戳 (对端时钟)
 
+    // ---- 端到端延迟标定 (A6) ----
+    std::atomic<uint32_t> rttEmaUs_{0};             // 心跳回显 RTT 的 EMA (us)
+    std::atomic<bool> rttSeen_{false};              // 是否收到过回显心跳 (direction=2)
+    std::atomic<uint32_t> peerDecodeP50Us_{0};      // Android 渲染延迟 P50 (us)
+    std::atomic<uint32_t> peerDecodeP95Us_{0};      // Android 渲染延迟 P95 (us)
+    std::atomic<uint32_t> peerQueueDepth_{0};       // Android 解码输入队列深度 (帧)
+    std::atomic<uint32_t> peerDroppedFrames_{0};    // Android 累计丢帧
+
     std::mutex linkMutex_;
     std::condition_variable linkCv_;
 

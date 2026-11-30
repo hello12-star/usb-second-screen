@@ -106,6 +106,9 @@ class AdbConnection(
         /** 兼容 AoaConnection 的命名, 语义相同 (16384) */
         const val USB_BUFFER_SIZE = BUFFER_SIZE
 
+        /** flush 关闭时等待写线程排空队列的上限 (ms), 见 [close] */
+        private const val WRITE_FLUSH_WAIT_MS = 200L
+
         /** 控制帧头长度 [Type(1B)][Length(2B, LE)] */
         const val CTRL_HEADER_SIZE = ProtocolCodec.CTRL_HEADER_SIZE
 
@@ -159,6 +162,10 @@ class AdbConnection(
 
     @Volatile
     private var reconnectThread: Thread? = null
+
+    /** 控制通道写线程引用 (A5 flush 关闭时需要 join 它排空队列) */
+    @Volatile
+    private var writeThread: Thread? = null
 
     fun isConnected(): Boolean = connected.get()
 
@@ -221,8 +228,31 @@ class AdbConnection(
         handleFailure(generation, "主动关闭")
     }
 
-    /** 关闭连接 (与 [disconnect] 等价, 保留 AoaConnection 的命名以便上层零改动) */
-    fun close() = disconnect()
+    /**
+     * 关闭连接 (幂等), 之后不再自动重连。保留 AoaConnection 的命名以便上层零改动。
+     *
+     * @param flush true = 排空关闭 (IMPROVEMENT-PLAN A5): 调用方应先用 [sendFrame]
+     *   把 DISCONNECT 帧入队再调用本方法; 这里追加毒丸让写线程发完队列内已有帧后
+     *   退出, 并限时 join, 保证离场帧可靠送达后再关 socket。
+     *   false = 立即关闭 (队列中未发出的帧丢失)。
+     */
+    fun close(flush: Boolean = false) {
+        if (flush) {
+            // 毒丸排在 DISCONNECT 帧之后: 写线程发完离场帧即退出, join 快速返回
+            if (connected.get()) {
+                writeQueue.offer(poison)
+            }
+            val writer = writeThread
+            if (writer != null && writer.isAlive) {
+                try {
+                    writer.join(WRITE_FLUSH_WAIT_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
+        disconnect()
+    }
 
     // ==================== 建链 ====================
 
@@ -294,7 +324,7 @@ class AdbConnection(
             isDaemon = true
             start()
         }
-        Thread({ writeLoop(gen) }, "uss-adb-cmd-write").apply {
+        writeThread = Thread({ writeLoop(gen) }, "uss-adb-cmd-write").apply {
             isDaemon = true
             start()
         }

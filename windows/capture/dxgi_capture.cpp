@@ -939,6 +939,29 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
         D3D11_TEXTURE2D_DESC srcDesc{};
         texture->GetDesc(&srcDesc);
 
+        // ---- 格式守卫 (IMPROVEMENT-PLAN A1) ----
+        // 编码链路仅支持 B8G8R8A8_UNORM (SDR 桌面)。HDR 桌面为 R16G16B16A16_FLOAT,
+        // 与既有拷贝纹理/NVENC 输入格式不一致时 CopyResource 会静默失败
+        // (仅 debug layer 报告), 表现为"日志全绿、画面全黑", 必须显式拦截。
+        if (srcDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+            static bool formatWarned = false;
+            if (!formatWarned) {
+                formatWarned = true;
+                std::printf("[采集诊断] 桌面纹理格式 0x%08X 非 B8G8R8A8_UNORM "
+                            "(常见原因: 系统开启了 HDR)\n",
+                            static_cast<unsigned int>(srcDesc.Format));
+            }
+        }
+        if (m_copyTexture && srcDesc.Format != m_copyFormat) {
+            // 运行中源格式变化 (如中途切换 HDR): 丢弃本帧, 由上层错误计数触发
+            // 管线重建; 重建后按新格式重建拷贝纹理, 再由 session 的格式断言退出。
+            texture.Reset();
+            resource.Reset();
+            m_duplication->ReleaseFrame();
+            m_frameAcquired = false;
+            return CaptureStatus::Error;
+        }
+
         // 自有纹理按桌面尺寸创建/复用 (尺寸变化时重建)
         if (!m_copyTexture || m_copyW != srcDesc.Width || m_copyH != srcDesc.Height) {
             m_copyTexture.Reset();
@@ -956,9 +979,11 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
                 m_copyTexture.Reset();
                 m_copyW = 0;
                 m_copyH = 0;
+                m_copyFormat = DXGI_FORMAT_UNKNOWN;
             } else {
                 m_copyW = srcDesc.Width;
                 m_copyH = srcDesc.Height;
+                m_copyFormat = srcDesc.Format;   // 格式守卫 (A1): 记录实际格式
             }
         }
 
@@ -1064,6 +1089,7 @@ void DxgiCapture::Shutdown()
     m_copyTexture.Reset();
     m_copyW = 0;
     m_copyH = 0;
+    m_copyFormat = DXGI_FORMAT_UNKNOWN;
     m_frameTexture.Reset();
     m_frameResource.Reset();
     m_duplication.Reset();

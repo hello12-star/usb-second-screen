@@ -1,0 +1,178 @@
+# USB Second Screen — 开发改进方案
+
+- **制定日期**: 2026-11-29
+- **依据**: 《技术与架构评估报告》（基于 commit `077c5e9` 全量代码审查 + 同类方案调研）
+- **目标路线**: Phase A 自用收尾 → Phase B GitHub 开源 → Phase C 普用增强（按需）
+
+---
+
+## 0. 决策记录（已确认，后续变更需回改本节）
+
+| # | 决策 | 结论 | 影响 |
+|---|---|---|---|
+| D1 | 编码后端范围 | **先仅 NVIDIA (NVENC)**，QSV/AMF 列入 Phase C | 开源受众受限于 N 卡用户，README 明确标注 |
+| D2 | USB 调试依赖 | **接受「开 USB 调试 + adb」**，优化引导脚本（scrcpy 同款路线） | 零驱动开发成本；AOA 代码保留为参考实现，不承诺维护，文档标注"未启用" |
+| D3 | 分发形态 | **GitHub Release 二进制 + 一键脚本**（CI 自动构建 exe + APK） | 需建 GitHub Actions 双流水线 |
+| D4 | 文档语言 | **中英双语**（README.md 英文为主 + README.zh-CN.md） | 文档改动需双份同步 |
+| D5 | IddCx 自研虚拟屏驱动 | **不做**。继续依赖第三方 Virtual-Display-Driver (MIT)。重评条件：VDD 停止维护，或需要"虚拟屏随 App 启停/自动跟随平板分辨率"深度定制 | 无 |
+| D6 | 横竖屏 | **不支持，锁定横屏**（当前方向为正）。删除旋转相关的活跃代码；协议保留 ORIENTATION_CHANGE 消息以维持线格式兼容 | 简化 Android 端 A10 清理项 |
+| D7 | 触摸输入定位（2026-11-29 新增） | **用户实际用法为纯显示 + 鼠标，平板触摸非核心**。已完成的 A2 修复保留（零成本防御），但取消实机验收；A8 降为可选；Phase C 的手写笔/键盘转发取消 | 影响验收范围与 Phase C 内容，见对应小节标注 |
+
+---
+
+## 1. Phase A — 自用收尾（全部为定位明确的小改动）
+
+> 原则：每项独立可验收；先修正确性（A1–A5），再做标定与体验（A6–A8），最后清理（A9–A10）。
+
+### A1. HDR / 非 BGRA 桌面静默黑屏（P0，评估报告 2.2-1）
+
+- **根因**: `windows/capture/dxgi_capture.cpp` 中 `m_copyTexture` 直接继承源纹理格式（`D3D11_TEXTURE2D_DESC td = srcDesc`），HDR 桌面下为 `R16G16B16A16_FLOAT`；而 NVENC 输入纹理固定 `B8G8R8A8_UNORM`。`CopyResource` 格式不一致时静默失败（仅 debug layer 报告），产出黑屏帧且日志无异常。`session.cpp` 只比对宽高、从不校验 `frame.format`。
+- **改法**（两处，约 10 行）:
+  1. `dxgi_capture.cpp` 创建 `m_copyTexture` 时校验 `srcDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM`，不匹配返回明确 HRESULT；
+  2. `session.cpp` 主循环拿到首个 `Ok` 帧时断言 `frame.format`，不匹配 `LogError`（提示"请关闭 HDR 或改用 SDR 显示器"）并置 `fatalError_` 退出。
+- **验收**: 开启 HDR → 启动即报错退出并给出可读原因；关闭 HDR → 正常推流。
+
+### A2. 触摸注入三处状态机缺陷（P0，评估报告 2.2-2）
+
+均在 `windows/input/input_injector.cpp`:
+
+1. **触点矩形越界**（:127 `MakeContactRect`）: 钳制到虚拟桌面范围（`SM_XVIRTUALSCREEN / SM_YVIRTUALSCREEN / SM_CXVIRTUALSCREEN / SM_CYVIRTUALSCREEN`，同文件 :151 已有现成取法）。
+2. **笔状态先改后注入**（:762–811）: 对齐触摸路径的正确写法（:653–665）——先把 `DOWN/UPDATE/UP` 标志算到局部变量，`InjectSyntheticPointerInput` 返回成功后再提交 `m_penInContact`。
+3. **鼠标状态先改后发送**（:844 `MouseButton`、:891–902 `InjectMouseFromTouch`）: `SendInput` 成功后才更新 `m_mouseButtonDown`，失败不回滚不提交。
+- **验收**: ~~屏幕四角/滚动条/任务栏触摸生效~~ **验收取消（D7：用户不使用触摸）**。修复保留：钳制零成本；笔/鼠标路径当前不活跃（后端=Touch），属防御性修复，构建通过即视为完成。
+
+### A3. 协议版本协商（P1，评估报告 2.2-3）
+
+- `android/.../service/ScreenService.kt#handleHandshake`: 校验 `request.protoMajor != ProtocolCodec.PROTOCOL_VERSION_MAJOR` 时回 `status = 1` 并拒绝后续视频流；`session.cpp#performHandshake` 对 `status=1` 输出"协议版本不匹配（本端 vX.Y / 对端 vA.B）"。
+- **验收**: 临时改动一端 `PROTOCOL_VERSION_MAJOR` 联调，对端收到明确拒绝而非静默错解。
+
+### A4. 单帧上限统一为 8MB（P1，评估报告 2.2-4）
+
+- `android/.../decoder/VideoDecoder.kt#MAX_INPUT_SIZE` 由 4MB 改为引用 `ProtocolCodec.MAX_VIDEO_PAYLOAD`（8MB），`start()` 内 `KEY_MAX_INPUT_SIZE` 同源；Windows 端 `sendVideoFrame` 增加同值预检（超限拒绝发送并 LogError，防线上触发"丢关键帧→请求 IDR→再丢"循环）。
+- **验收**: 三处上限同源；`uss_bench` 高码率压力下无 4–8MB 帧被解码器静默丢弃。
+
+### A5. DISCONNECT 离场帧竞态（P1，评估报告 2.2-5）
+
+- `android/.../usb/AdbConnection.kt` 新增 `close(flush: Boolean = false)`: flush 时在入队 DISCONNECT 帧之后**限时 join 写线程（200ms）**再关 socket；`ScreenService` 的 `ACTION_DISCONNECT` 与 `onDestroy` 改用 `close(flush = true)`。
+- **验收**: Android 主动断开时，Windows 日志出现"收到对端 DISCONNECT"（而非只有 control tcp eof）。
+
+### A6. 端到端延迟标定（P2，评估报告 2.2 + 五维-2 的前置条件）— **已实现 2026-11-29**
+
+> 原则：先测出数字，再决定是否优化。跨机时钟不同源，不能直接比绝对时间戳，采用**分段测量求和**。
+
+- **分段**:
+  - PC 段（编码→send 返回）: 复用既有 `prof*` 计数（logStats 已输出）；
+  - 链路段: 心跳**回显**测 RTT —— Android 收到 PC 心跳后以 `direction=2` 原样回传 timestamp（原实现用本地时钟替换导致无法回环，已修），PC 端以 `GetTickCount64` 差值测 RTT 并做 EMA 平滑，取 RTT/2 估计单程；
+  - Android 段（帧到达→`releaseOutputBuffer(render=true)`）: `System.nanoTime` 本地闭环，按 pts 关联到达时刻，最近 300 帧滑窗取 P50/P95。
+- **协议**: 启用 `VIDEO_STATS (0x31)`，负载定长 13B: `[decodeDelayP50Us u32][decodeDelayP95Us u32][queueDepth u8][droppedFrames u32]`；Android 每 5s 经 `sendFrame` 回传；Windows 解码后存原子量，`logStats` 每 5s 打印「PC 段 + 链路 + 解码段 => 端到端估计 P50/P95」。
+- **状态**: ✅ **已完成并实测（2026-11-29）**。三端代码落地，Windows 端构建通过，APK 经 JBR 21 构建（`-Dorg.gradle.java.home=C:\Users\ll\.jdks\jbr-21.0.11`，本机 JDK 25 无法运行 Gradle）并实机安装。
+- **实测结果（2800x2000@60fps, H.265, 40M CBR）**: PC 段 4-7ms + 链路(RTT/2) 3-7ms + 解码段 P50 36-42ms / P95 54-63ms => **端到端估计 P50 ≈ 46-56ms / P95 ≈ 64-77ms**；对端队列 0-1、累计丢帧 0。
+- **关键结论**: 解码段占端到端 ~80%，但实测期间队列深度仅 0-1（近空），说明 42ms 主要是 MediaCodec 硬解+Surface 渲染+vsync 对齐的**固有成本**而非排队——原预判的"解码队列 8→4"优化**无收益**，端到端 ~50ms 已接近该管线（MediaCodec 低延迟路径）的物理下限。**延迟优化（第三梯队）收益有限，建议不再投入**；体验短板应转向音频等新功能。
+- **附带修复**: 本机 adb 僵死根因为 `%TEMP%\adb.log` 损坏导致 daemon 无法启动（删除即愈）；该自愈逻辑已列入 B3。
+
+### A7. 画面拉伸修复 — 两方案，优先评估方案 B（P2，评估报告 2.2-10）
+
+- **方案 A（端侧 letterbox）**: `VideoSurfaceView` 重写 `onMeasure` 按 `contentAspect` 计算显示区域；`CursorOverlayView` 坐标映射改为"等比 + 偏移"；**TouchCollector 归一化必须先减去 letterbox 偏移再除以内容区域尺寸**（否则触摸系统性偏移）。三处联动，工作量约 60 行 + 实测。
+- **方案 B（源头消除，推荐先评估）**: 虚拟屏分辨率直接设为平板物理分辨率（`HandshakeResponse.screenWidth/Height` 已回传），拉伸不存在，触摸映射零改动。改动点: `tools/start.ps1` 去掉 2560×1440 硬编码（其分辨率校正逻辑已具备，只改目标值来源）；Windows 端启动顺序调整为"先连接握手 → 按平板分辨率设定虚拟屏 → 再 initCapture"（需要把 initCapture 移到 performHandshake 之后，注意处理该窗口期）。工作量约 80 行 + 启动时序回归测试。
+- **验收**: 16:9 内容在 16:10 平板无变形；画面四角与中心触摸命中准确。
+- **备注**: 若方案 B 的启动顺序重构回归风险过大，退回方案 A。
+- **2026-11-29 实况更新**: 用户实际运行的虚拟屏已手动设为 **2800x2000**（与平板物理分辨率一致，平板上报可用区 2800x1960），拉伸问题事实上已消除。剩余动作仅为把"虚拟屏分辨率跟随平板握手上报值"固化进 start.ps1（可选，方案 B 的收尾），不再需要端侧 letterbox（方案 A 整体搁置）。
+
+### A8. 投屏中触摸吞掉 UI 按钮（D7：降为可选，暂不实施）
+
+- 用户不使用触摸时此问题无感知；仅当未来恢复触摸使用或对外开源收到反馈时再实施。
+- 改法（备用）: `MainActivity.dispatchTouchEvent` 仅当事件落在 `videoSurface` 边界内才转发 `TouchCollector`，其余走 `super`。
+
+### A9. 死代码清理 + 文档归真（P3，评估报告 2.2-14/16）
+
+- **删除**: `VideoDecoder.checkStreamDiag` 及全部 diag 计数器（:238–340）；`Session::sendCursorPos`/`lastCursorSendUs_`（已被帧头指针方案取代）；`dxgi_capture` 的 `m_throttleDrops`/`GetThrottleDropCount`（恒零，限速已上移 session）；`uss_protocol.h` 视频帧头处 13B/18B 矛盾注释（保留 18B 段）。
+- **配合 D5/D6**: 删除 Android 旋转检测链路（`VideoSurfaceView.notifyRotationIfChanged`/`onRotationChanged`、`ScreenService.onRotationChanged`、`VideoDecoder.rotationDegrees` 空参数）；README 依赖表修正（核实 `aoa_host.cpp` 实际使用 WinUSB API 而非 libusb，删除不准确的 libusb 声明）。
+- **README 重写要点**: 实际架构图（ADB 隧道版）；前置条件清单（USB 调试、adb、NVIDIA GPU、VDD 安装）；能力矩阵（支持: 横屏/触摸/压感/指针/断线重连；不支持: 音频/键盘/竖屏/旋转/AOA）；性能数据填入 A6 实测值。现有 `上手指南.md`/`使用说明.md`/`ANDROID-安装指南.md` 内容合并进 README，旧文件删除或移 `docs/`。
+
+### A10. 横竖屏简化（配合 D6）
+
+- 见 A9 清单中旋转相关删除项；Windows 端 `ORIENTATION_CHANGE` 处理分支保留（协议兼容 + 虚拟屏被动变化时仍有益），代码注释标注"Android 端已锁定横屏，此消息默认不会到达"。
+
+---
+
+## 2. Phase B — GitHub 开源准备
+
+### B1. 许可证与第三方合规
+
+- 主许可选 **MIT**（与 VDD、nv-codec-headers 兼容）；添加 `LICENSE` 与 `NOTICE`（声明 Virtual-Display-Driver、nv-codec-headers 来源与许可）。
+- 核实并修正 README 依赖表：`aoa_host.cpp` 实际走 WinUSB（`windows/transport/CMakeLists.txt` 未链接 libusb），libusb 声明应删除或标注"未使用"。
+- VDD 驱动二进制**不随仓库分发**，README 给官方下载链接 + 安装步骤（或 git submodule 指向上游）。
+
+### B2. GitHub Actions 双流水线
+
+- `windows-build.yml`: `windows-latest` + `cmake -B build -S windows` + `cmake --build build --config Release`（NVENC 头已 bundled 于 `third_party/nvenc12`，无外部 SDK 依赖，可直接 CI）；产物上传 artifact `uss_app.exe`。
+- `android-build.yml`: `ubuntu-latest` + `setup-java@17` + `gradle assembleDebug`；产物 `USBSecondScreen-debug.apk`。
+- `release.yml`: tag（`v*`）触发，打包 `uss_app.exe + APK + start.ps1/stop.ps1 + 快速开始.txt` 为 zip 附到 Release。
+- 风险预案: CI 的 MSVC 版本较新，`/W4` 可能暴露新警告——先观察不加 `-Werror`。
+
+### B3. 一键引导增强（配合 D2）
+
+`tools/start.ps1` 增强:
+- 检测 APK 未安装（`adb shell pm list packages com.usbsecondscreen`）时提示/可选自动 `adb install`（新增 `-ApkPath` 参数）；
+- 设备 `unauthorized` 时输出平板端授权弹窗操作指引（现有提示已较好，补充截图链接）；
+- VDD 未检测到时输出官方仓库下载链接与安装步骤；
+- **adb 僵死自愈（2026-11-29 事故沉淀）**: `adb devices` 超时分支当前只提示手动处理，应升级为自动 `taskkill /IM adb.exe /F` 后重启 server 再试一次（当晚旧 server 僵死导致整条启动链失败，实测手动清除后立即恢复）；`stop.ps1` 同步核对。
+
+### B4. 双语文档（配合 D4）
+
+- `README.md`（英文为主）: 项目简介、架构图、Demo GIF、三步安装（装 VDD → 开 USB 调试 → 运行脚本）、构建指南、FAQ、限制说明；
+- `README.zh-CN.md`: 同构中文版，顶部互链；
+- FAQ 覆盖高频故障: bind 失败（端口占用）、连接超时（reverse 未生效）、unauthorized、NVENC 缺失（错误码 14/15 与驱动版本关系，`windows/CMakeLists.txt:88-96` 已有实测结论可直接引用）、HDR 黑屏（A1 修复后仍保留说明）；
+- Demo GIF: 一次 `start.ps1` 启动 + 拖窗口到副屏 + 触摸操作录屏。
+
+### B5. 仓库卫生
+
+- 已核实: `.gitignore` 完善（`dist/`、`local.properties`、日志、构建产物均忽略），当前仅 61 个跟踪文件，干净；
+- 补充: `CHANGELOG.md`、issue/PR 模板（bug 报告要求附 `dist/uss_app.log` 与 adb devices 输出）、`SECURITY.md`（说明控制通道仅监听 127.0.0.1、无认证的本机威胁模型）。
+
+### B6. 首个 Release
+
+- 版本 `v0.2.0`（Android `versionName` 同步 0.1.0 → 0.2.0）；Release Notes 列功能、实测性能（A6 数据）、已知限制（音频/键盘/竖屏/非 N 卡）。
+
+---
+
+## 3. Phase C — 普用增强（候选池，按需求排期，不承诺时间点）
+
+| 项 | 说明 | 前置 |
+|---|---|---|
+| QSV 编码后端 | Media Foundation，覆盖 Intel 核显（受众扩大最明显） | `encoder/` 接口已抽象，可并列实现 |
+| AMF 编码后端 | 覆盖 AMD | 同上 |
+| AOA 免调试 | 复活 AOA 栈 + INF 驱动替换引导；摆脱 USB 调试依赖 | 参考 session.h 中 MTP 驱动绑定问题的记载，需真机验证 |
+| 音频转发 | 虚拟屏无声是当前体验短板之一 | 协议预留位已定 |
+| 键盘转发 | ~~`KEY_EVENT (0x23)` 协议定义负载结构 + Android 采集 + Windows 注入~~ **取消（D7：用户不使用平板侧输入）** | - |
+| 完整手写笔 | ~~Android 端按 `toolType` 采集产生 `STYLUS_EVENT`~~ **取消（D7）** | - |
+| 码率自适应闭环 | `VIDEO_STATS` → `BITRATE_ADAPT`（A6 标定后通道已通） | A6 |
+| AV1 编码 | 更低带宽（需平板 AV1 硬解，握手已上报 supportsAV1） | 无 |
+| 平板端设置 UI | 分辨率/码率/fps 调节界面 | 无 |
+| 多设备支持 | `AdbBridge` 已支持 `-s` 序列号，暴露到脚本参数 | 无 |
+
+---
+
+## 4. 执行顺序与依赖
+
+```
+A1 → A2 → A3 → A4 → A5        （正确性修复，互相独立，可穿插进行）
+      ↓
+A6（延迟标定）                  （数字出来后决定是否启动延迟优化项）
+      ↓
+A7（仅收尾：虚拟屏分辨率跟随平板，固化进 start.ps1；方案 A 搁置）
+      ↓
+A9 → A10（清理与归真，可与 A6 并行；A8 已按 D7 降为可选暂不实施）
+      ↓
+B1 → B2 → B3 → B4 → B5 → B6（Release v0.2.0）
+```
+
+- 每完成一项：真机联调验证 + 对照本文档验收标准勾销。
+- A1–A5 合计改动量约 150 行，建议一个集中批次完成并整体验收。
+
+## 5. 风险与备注
+
+1. **A7 方案 B 的启动顺序重构**（握手先于采集初始化）是 Phase A 中唯一有回归风险的结构改动：需覆盖"握手成功但虚拟屏分辨率设置失败""连接后平板断开再重连"两条新路径；不可控时按预案退回方案 A。
+2. **CI 构建与本机差异**: 本机构建产物（`windows/build/`）与 CI 环境编译器版本不同，合并前以 CI 绿为准。
+3. **开源后支持成本**: issue 需求日志定位，FAQ 与 issue 模板要先行；控制通道无认证的本地威胁模型在 SECURITY.md 中写明，避免被当漏洞报告。
+4. **协议变更纪律**: A3/A4/A6 均涉及线格式或语义，任一改动必须同步 `protocol/uss_protocol.h`、`windows/transport/protocol_codec.{h,cpp}`、`android/.../ProtocolCodec.kt` 三端，并更新 `PC_CTRL_PAYLOAD_LENGTHS`（如启用 VIDEO_STATS 需评估其是否进 AOA 解复用白名单——ADB 双通道下无此约束）。

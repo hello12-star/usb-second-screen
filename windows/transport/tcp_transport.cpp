@@ -576,6 +576,13 @@ bool TcpTransport::sendVideoFrameEx(uint64_t pts, uint8_t flags, const uint8_t* 
     if (state_.load() != State::Connected || ioFailed_.load()) {
         return false;
     }
+    // 单帧负载上限预检 (IMPROVEMENT-PLAN A4): 超限帧即使送达也会被 Android
+    // 解复用/解码器丢弃, 并触发 REQUEST_IDR 循环; 在发送侧直接拒绝并记日志。
+    if (size > protocol::MAX_VIDEO_PAYLOAD) {
+        logLine("视频帧负载 " + std::to_string(size) +
+                " 字节超过 MAX_VIDEO_PAYLOAD, 拒绝发送 (建议降低码率/分辨率)");
+        return false;
+    }
 
     // 序列化: [PTS(8)][Flags(1)][Size(4)][CursorX(2)][CursorY(2)][CursorVisible(1)][Payload]
     // 指针坐标并入视频帧头: 控制通道与视频通道是两条独立 TCP 连接, 无时序保证,

@@ -98,6 +98,10 @@ bool decodeHeartbeat(const uint8_t* data, size_t size, protocol::Heartbeat& out)
 std::vector<uint8_t> encodeVideoConfig(const protocol::VideoConfig& msg);
 bool decodeVideoConfig(const uint8_t* data, size_t size, protocol::VideoConfig& out);
 
+// 解码统计 (Android → PC, A6 延迟标定): decodeDelayP50/P95 为对端渲染延迟分位数
+std::vector<uint8_t> encodeVideoStats(const protocol::VideoStats& msg);
+bool decodeVideoStats(const uint8_t* data, size_t size, protocol::VideoStats& out);
+
 std::vector<uint8_t> encodeOrientationChange(const protocol::OrientationChange& msg);
 bool decodeOrientationChange(const uint8_t* data, size_t size, protocol::OrientationChange& out);
 

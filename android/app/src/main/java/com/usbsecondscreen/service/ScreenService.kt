@@ -31,6 +31,7 @@ import com.usbsecondscreen.usb.HandshakeResponse
 import com.usbsecondscreen.usb.Heartbeat
 import com.usbsecondscreen.usb.OrientationChange
 import com.usbsecondscreen.usb.ProtocolCodec
+import com.usbsecondscreen.usb.VideoStats
 import com.usbsecondscreen.usb.VideoCodec
 
 /**
@@ -151,9 +152,11 @@ class ScreenService : Service() {
             ACTION_PAUSE -> setPaused(true)
             ACTION_RESUME -> setPaused(false)
             ACTION_DISCONNECT -> {
-                // 通知 Windows 后断开并停止服务
+                // 通知 Windows 后断开并停止服务。
+                // close(flush=true) (A5): 限时等待写线程把 DISCONNECT 帧发出
+                // 再关 socket, 避免"入队即关闭"导致离场帧丢失、对端只能靠 EOF 感知。
                 adb.sendFrame(ProtocolCodec.encodeDisconnect())
-                adb.close()
+                adb.close(flush = true)
                 stopSelf()
             }
         }
@@ -169,7 +172,7 @@ class ScreenService : Service() {
         touchCollector.shutdown()
         synchronized(decoderLock) { decoder.stop() }
         adb.sendFrame(ProtocolCodec.encodeDisconnect())
-        adb.close()
+        adb.close(flush = true)   // A5: 保证离场帧发出后再关 socket
         connectThread?.interrupt()
         connectThread = null
         wakeLock?.let { if (it.isHeld) it.release() }
@@ -263,8 +266,8 @@ class ScreenService : Service() {
         override fun onVideoFrame(pts: Long, flags: Int, data: ByteArray) {
             // 暂停时丢帧, 保持连接 (恢复后会请求关键帧)
             if (paused) return
-            // FrameFlag.END_OF_STREAM 等标志由 VideoDecoder 映射为 MediaCodec 输入标志
-            decoder.feedFrame(pts, flags, data)
+            // A6: 在 I/O 线程尽早记录到达时刻, 解码渲染时求「到达 → 渲染」延迟
+            decoder.feedFrame(pts, flags, data, System.nanoTime() / 1000)
             if (state == State.CONNECTED) {
                 postState(State.STREAMING, getString(R.string.status_streaming))
             }
@@ -301,6 +304,28 @@ class ScreenService : Service() {
     /** 握手: 回复 HANDSHAKE_RESPONSE (屏幕参数 / 编解码能力) */
     private fun handleHandshake(payload: ByteArray) {
         val request: HandshakeRequest = ProtocolCodec.decodeHandshakeRequest(payload) ?: return
+
+        // 协议主版本不一致时拒绝会话 (status=1, IMPROVEMENT-PLAN A3):
+        // 避免新旧版本对线格式理解不一致却静默错解;
+        // Windows 端收到 status=1 会输出可读的版本不匹配错误。
+        if (request.protoMajor != ProtocolCodec.PROTOCOL_VERSION_MAJOR) {
+            adb.sendFrame(
+                ProtocolCodec.encodeHandshakeResponse(
+                    HandshakeResponse(
+                        protoMajor = ProtocolCodec.PROTOCOL_VERSION_MAJOR,
+                        protoMinor = ProtocolCodec.PROTOCOL_VERSION_MINOR,
+                        status = 1, // 1 = version mismatch
+                        screenWidth = 0,
+                        screenHeight = 0,
+                        density = 0f,
+                        supportsH265 = 0,
+                        supportsAV1 = 0,
+                    )
+                )
+            )
+            return
+        }
+
         // 记录 Windows 期望的视频参数 (decoderLock 保证与解码器启停一致)
         synchronized(decoderLock) {
             videoWidth = request.screenWidth
@@ -346,12 +371,15 @@ class ScreenService : Service() {
         }
     }
 
-    /** 心跳回包 (direction = 1: Android → PC) */
+    /**
+     * 心跳回显 (direction = 2, A6): 收到 PC 心跳后把 timestamp 原样返回,
+     * PC 端以 (当前 uptime - 回显值) 计算 RTT。不再使用本地时钟替换 timestamp。
+     */
     private fun handleHeartbeat(payload: ByteArray) {
-        ProtocolCodec.decodeHeartbeat(payload) ?: return
+        val received = ProtocolCodec.decodeHeartbeat(payload) ?: return
         adb.sendFrame(
             ProtocolCodec.encodeHeartbeat(
-                Heartbeat(timestamp = System.currentTimeMillis(), direction = 1)
+                Heartbeat(timestamp = received.timestamp, direction = 2)
             )
         )
     }
@@ -509,10 +537,39 @@ class ScreenService : Service() {
     private fun startHeartbeat() {
         stopHeartbeat()
         mainHandler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
+        startVideoStats()
     }
 
     private fun stopHeartbeat() {
         mainHandler.removeCallbacks(heartbeatRunnable)
+        stopVideoStats()
+    }
+
+    // ==================== VIDEO_STATS 周期上报 (A6 延迟标定) ====================
+
+    /** 每 5s 向 PC 回传解码侧渲染延迟统计 (P50/P95/队列深度/累计丢帧) */
+    private val videoStatsRunnable = object : Runnable {
+        override fun run() {
+            if (adb.isConnected()) {
+                val stats = VideoStats(
+                    decodeDelayP50Us = decoder.renderDelayP50Us(),
+                    decodeDelayP95Us = decoder.renderDelayP95Us(),
+                    queueDepth = decoder.pendingFrameCount(),
+                    droppedFrames = decoder.droppedFrameCount,
+                )
+                adb.sendFrame(ProtocolCodec.encodeVideoStats(stats))
+            }
+            mainHandler.postDelayed(this, VIDEO_STATS_INTERVAL_MS)
+        }
+    }
+
+    private fun startVideoStats() {
+        stopVideoStats()
+        mainHandler.postDelayed(videoStatsRunnable, VIDEO_STATS_INTERVAL_MS)
+    }
+
+    private fun stopVideoStats() {
+        mainHandler.removeCallbacks(videoStatsRunnable)
     }
 
     // ==================== 前台通知 (暂停/恢复/断开) ====================
@@ -649,6 +706,9 @@ class ScreenService : Service() {
 
         /** 心跳间隔 (ms) */
         private const val HEARTBEAT_INTERVAL_MS = 5_000L
+
+        /** VIDEO_STATS 上报间隔 (ms, A6 延迟标定) */
+        private const val VIDEO_STATS_INTERVAL_MS = 5_000L
 
         /** AV1 MIME (MediaFormat.MIMETYPE_VIDEO_AV1, API 30+; 此处用字符串常量兼容 minSdk 26) */
         private const val MIME_AV1 = "video/av1"
