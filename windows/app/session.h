@@ -171,11 +171,6 @@ private:
     // ---- 发送 ----
     bool sendCtrlFrame(protocol::CtrlMsgType type, const std::vector<uint8_t>& fullFrame);
     bool sendHeartbeat();
-
-    // 上报鼠标指针位置/可见性 (DXGI 图像不含指针, Android 端叠加绘制)
-    bool sendCursorPos();
-    // 上次发送指针消息的时刻 (us), 用于限频到 30Hz (减少控制通道锁竞争)
-    int64_t lastCursorSendUs_ = 0;
     void sendVideoConfig();
     bool sendEncoderConfigFrame();
 

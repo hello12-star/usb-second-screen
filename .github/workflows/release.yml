@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure CMake
+        run: cmake -B windows/build -S windows
+      - name: Build Release
+        run: cmake --build windows/build --config Release
+      - name: Stage Windows binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage | Out-Null
+          $exe = Get-ChildItem -Path windows/build/bin -Filter uss_app.exe -Recurse | Select-Object -First 1
+          Copy-Item $exe.FullName stage/uss_app.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-bin
+          path: stage/uss_app.exe
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+  release:
+    needs: [ build-windows, build-android ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-bin
+          path: package
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: package
+      - name: Assemble release zip
+        run: |
+          cp tools/start.ps1 tools/stop.ps1 README.md README.zh-CN.md LICENSE NOTICE package/
+          mv package/app-debug.apk package/USBSecondScreen-debug.apk
+          cd package && zip -r "../usb-second-screen-${GITHUB_REF_NAME}.zip" .
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: usb-second-screen-*.zip
+          generate_release_notes: true

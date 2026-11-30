@@ -202,6 +202,20 @@ int main(int argc, char** argv) {
     static_cast<void>(argc);
     static_cast<void>(argv);
 
+    // 启用 Per-Monitor V2 DPI 感知, 保证 GetCursorInfo / DXGI DesktopCoordinates /
+    // 输入注入均处于同一物理像素坐标系, 避免多屏不同缩放比下的鼠标坐标偏移。
+    {
+        HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
+        if (user32 != nullptr) {
+            using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
+            auto fn = reinterpret_cast<SetDpiCtxFn>(
+                ::GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+            if (fn == nullptr || !fn(reinterpret_cast<HANDLE>(static_cast<intptr_t>(-4)))) {
+                ::SetProcessDPIAware();
+            }
+        }
+    }
+
     // 控制台改用 UTF-8, 保证中文日志正常显示
     ::SetConsoleOutputCP(CP_UTF8);
     ::SetConsoleCP(CP_UTF8);

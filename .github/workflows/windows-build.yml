@@ -1,0 +1,29 @@
+name: Windows Build
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -B windows/build -S windows
+
+      - name: Build Release
+        run: cmake --build windows/build --config Release
+
+      - name: Upload uss_app.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: uss_app-windows-x64
+          path: |
+            windows/build/bin/Release/uss_app.exe
+            windows/build/bin/uss_app.exe
+          if-no-files-found: error

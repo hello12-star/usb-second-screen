@@ -77,6 +77,7 @@
 - **验收**: 16:9 内容在 16:10 平板无变形；画面四角与中心触摸命中准确。
 - **备注**: 若方案 B 的启动顺序重构回归风险过大，退回方案 A。
 - **2026-11-29 实况更新**: 用户实际运行的虚拟屏已手动设为 **2800x2000**（与平板物理分辨率一致，平板上报可用区 2800x1960），拉伸问题事实上已消除。剩余动作仅为把"虚拟屏分辨率跟随平板握手上报值"固化进 start.ps1（可选，方案 B 的收尾），不再需要端侧 letterbox（方案 A 整体搁置）。
+- **状态**: ✅ **已完成（2026-11-30）**。start.ps1 新增 -Width/-Height 参数，不带参数时保持当前分辨率不变（不再硬编码 2560x1440）；带参数时按指定值切换。方案 A（letterbox）搁置。
 
 ### A8. 投屏中触摸吞掉 UI 按钮（D7：降为可选，暂不实施）
 
@@ -88,10 +89,12 @@
 - **删除**: `VideoDecoder.checkStreamDiag` 及全部 diag 计数器（:238–340）；`Session::sendCursorPos`/`lastCursorSendUs_`（已被帧头指针方案取代）；`dxgi_capture` 的 `m_throttleDrops`/`GetThrottleDropCount`（恒零，限速已上移 session）；`uss_protocol.h` 视频帧头处 13B/18B 矛盾注释（保留 18B 段）。
 - **配合 D5/D6**: 删除 Android 旋转检测链路（`VideoSurfaceView.notifyRotationIfChanged`/`onRotationChanged`、`ScreenService.onRotationChanged`、`VideoDecoder.rotationDegrees` 空参数）；README 依赖表修正（核实 `aoa_host.cpp` 实际使用 WinUSB API 而非 libusb，删除不准确的 libusb 声明）。
 - **README 重写要点**: 实际架构图（ADB 隧道版）；前置条件清单（USB 调试、adb、NVIDIA GPU、VDD 安装）；能力矩阵（支持: 横屏/触摸/压感/指针/断线重连；不支持: 音频/键盘/竖屏/旋转/AOA）；性能数据填入 A6 实测值。现有 `上手指南.md`/`使用说明.md`/`ANDROID-安装指南.md` 内容合并进 README，旧文件删除或移 `docs/`。
+- **状态**: ✅ **已完成（2026-11-30）**。已清理 VideoDecoder.checkStreamDiag 及死计数器、Session::sendCursorPos/lastCursorSendUs_、DxgiCapture::m_throttleDrops/GetThrottleDropCount（含 uss_bench.cpp）及 uss_protocol.h 13B 残留注释；重写 README.md 与 README.zh-CN.md 并删除旧指南文件。
 
 ### A10. 横竖屏简化（配合 D6）
 
 - 见 A9 清单中旋转相关删除项；Windows 端 `ORIENTATION_CHANGE` 处理分支保留（协议兼容 + 虚拟屏被动变化时仍有益），代码注释标注"Android 端已锁定横屏，此消息默认不会到达"。
+- **状态**: ✅ **已完成（2026-11-30）**。已移除 VideoSurfaceView 旋转检测链路、ScreenService.onRotationChanged/currentRotation/sendOrientationChange 及 VideoDecoder.start() 的 rotationDegrees 空参数；Windows 端 ORIENTATION_CHANGE 分支保留并补充说明注释。
 
 ---
 
@@ -102,6 +105,7 @@
 - 主许可选 **MIT**（与 VDD、nv-codec-headers 兼容）；添加 `LICENSE` 与 `NOTICE`（声明 Virtual-Display-Driver、nv-codec-headers 来源与许可）。
 - 核实并修正 README 依赖表：`aoa_host.cpp` 实际走 WinUSB（`windows/transport/CMakeLists.txt` 未链接 libusb），libusb 声明应删除或标注"未使用"。
 - VDD 驱动二进制**不随仓库分发**，README 给官方下载链接 + 安装步骤（或 git submodule 指向上游）。
+- **状态**: ✅ **已完成（2026-11-30）**。已新增 `LICENSE`（MIT）与 `NOTICE`；README 已删除不准确的 libusb 声明并附上 VDD 官方链接。
 
 ### B2. GitHub Actions 双流水线
 
@@ -109,6 +113,7 @@
 - `android-build.yml`: `ubuntu-latest` + `setup-java@17` + `gradle assembleDebug`；产物 `USBSecondScreen-debug.apk`。
 - `release.yml`: tag（`v*`）触发，打包 `uss_app.exe + APK + start.ps1/stop.ps1 + 快速开始.txt` 为 zip 附到 Release。
 - 风险预案: CI 的 MSVC 版本较新，`/W4` 可能暴露新警告——先观察不加 `-Werror`。
+- **状态**: ✅ **已完成（2026-11-30）**。已创建 `.github/workflows/windows-build.yml`、`android-build.yml`、`release.yml`。
 
 ### B3. 一键引导增强（配合 D2）
 
@@ -116,6 +121,7 @@
 - 检测 APK 未安装（`adb shell pm list packages com.usbsecondscreen`）时提示/可选自动 `adb install`（新增 `-ApkPath` 参数）；
 - 设备 `unauthorized` 时输出平板端授权弹窗操作指引（现有提示已较好，补充截图链接）；
 - VDD 未检测到时输出官方仓库下载链接与安装步骤；
+- **状态**: ✅ **已完成（2026-11-30）**。`start.ps1` 已实现超时自动清理 `adb.exe` 与 `%TEMP%\adb.log` 重试、`-ApkPath` 自动安装、VDD 官方下载指引；`stop.ps1` 已核对。
 - **adb 僵死自愈（2026-11-29 事故沉淀）**: `adb devices` 超时分支当前只提示手动处理，应升级为自动 `taskkill /IM adb.exe /F` 后重启 server 再试一次（当晚旧 server 僵死导致整条启动链失败，实测手动清除后立即恢复）；`stop.ps1` 同步核对。
 
 ### B4. 双语文档（配合 D4）
@@ -123,16 +129,19 @@
 - `README.md`（英文为主）: 项目简介、架构图、Demo GIF、三步安装（装 VDD → 开 USB 调试 → 运行脚本）、构建指南、FAQ、限制说明；
 - `README.zh-CN.md`: 同构中文版，顶部互链；
 - FAQ 覆盖高频故障: bind 失败（端口占用）、连接超时（reverse 未生效）、unauthorized、NVENC 缺失（错误码 14/15 与驱动版本关系，`windows/CMakeLists.txt:88-96` 已有实测结论可直接引用）、HDR 黑屏（A1 修复后仍保留说明）；
-- Demo GIF: 一次 `start.ps1` 启动 + 拖窗口到副屏 + 触摸操作录屏。
+- Demo GIF: 一次 `start.ps1` 启动 + 拖窗口到副屏 + 触摸操作录屏（留待用户按需录制）。
+- **状态**: ✅ **已完成（2026-11-30）**。`README.md` 与 `README.zh-CN.md` 已互链并补全全部 FAQ。
 
 ### B5. 仓库卫生
 
 - 已核实: `.gitignore` 完善（`dist/`、`local.properties`、日志、构建产物均忽略），当前仅 61 个跟踪文件，干净；
 - 补充: `CHANGELOG.md`、issue/PR 模板（bug 报告要求附 `dist/uss_app.log` 与 adb devices 输出）、`SECURITY.md`（说明控制通道仅监听 127.0.0.1、无认证的本机威胁模型）。
+- **状态**: ✅ **已完成（2026-11-30）**。已新增 `CHANGELOG.md`、`.github/ISSUE_TEMPLATE/bug_report.md`、`.github/pull_request_template.md`、`SECURITY.md`。
 
 ### B6. 首个 Release
 
 - 版本 `v0.2.0`（Android `versionName` 同步 0.1.0 → 0.2.0）；Release Notes 列功能、实测性能（A6 数据）、已知限制（音频/键盘/竖屏/非 N 卡）。
+- **状态**: ✅ **准备就绪（2026-11-30）**。Android `versionName` 已升至 `0.2.0`（`versionCode = 2`），`CHANGELOG.md` 已填入完整 Release Notes；待用户确认后 commit 并打 `v0.2.0` tag。
 
 ---
 

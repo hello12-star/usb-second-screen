@@ -345,6 +345,7 @@ void DxgiCapture::UpdateCursorTexture(const DXGI_OUTDUPL_FRAME_INFO& info)
 
     const size_t pixCount = static_cast<size_t>(cx) * cy;
     std::vector<uint8_t> bgra(pixCount * 4, 0);   // 默认全透明
+    std::vector<uint8_t> isXor(pixCount, 0);      // 标记反色像素 (用于补 1px 对比描边)
 
     HDC hdc = ::CreateCompatibleDC(nullptr);
     size_t opaqueCount = 0;
@@ -409,8 +410,10 @@ void DxgiCapture::UpdateCursorTexture(const DXGI_OUTDUPL_FRAME_INFO& info)
                             } else if (andBit && !xorBit) {
                                 al = 0;
                             } else {
-                                v = 0;
+                                // AND=1 XOR=1 (反色像素, 如 I-beam): 绘为白色, 稍后补 1px 黑边以兼顾黑/白底
+                                v = 255;
                                 al = 255;
+                                isXor[static_cast<size_t>(y) * cx + x] = 1;
                             }
                             bgra[o + 0] = v;
                             bgra[o + 1] = v;
@@ -453,9 +456,17 @@ void DxgiCapture::UpdateCursorTexture(const DXGI_OUTDUPL_FRAME_INFO& info)
                     const uint8_t rr = src[i * 4 + 2];
                     // 与纯白差异明显 -> 光标像素
                     if (rr < 245 || gg < 245 || bb < 245) {
-                        bgra[i * 4 + 0] = bb;
-                        bgra[i * 4 + 1] = gg;
-                        bgra[i * 4 + 2] = rr;
+                        // 纯黑回退像素 (常见于反色 I-beam 在白底绘制结果): 改为白色并标记描边
+                        if (rr < 16 && gg < 16 && bb < 16) {
+                            bgra[i * 4 + 0] = 255;
+                            bgra[i * 4 + 1] = 255;
+                            bgra[i * 4 + 2] = 255;
+                            isXor[i] = 1;
+                        } else {
+                            bgra[i * 4 + 0] = bb;
+                            bgra[i * 4 + 1] = gg;
+                            bgra[i * 4 + 2] = rr;
+                        }
                         bgra[i * 4 + 3] = 255;
                         ++opaqueCount;
                     } else {
@@ -476,6 +487,27 @@ void DxgiCapture::UpdateCursorTexture(const DXGI_OUTDUPL_FRAME_INFO& info)
     }
     if (ii.hbmColor != nullptr) {
         ::DeleteObject(ii.hbmColor);
+    }
+
+    // 为反色像素的 4-邻域透明像素补 1px 黑色描边, 保证黑底/白底/灰底均清晰可见
+    for (int y = 0; y < cy; ++y) {
+        for (int x = 0; x < cx; ++x) {
+            const size_t idx = static_cast<size_t>(y) * cx + x;
+            if (bgra[idx * 4 + 3] != 0) {
+                continue;
+            }
+            const bool adjXor =
+                (x > 0 && isXor[idx - 1]) ||
+                (x + 1 < cx && isXor[idx + 1]) ||
+                (y > 0 && isXor[idx - cx]) ||
+                (y + 1 < cy && isXor[idx + cx]);
+            if (adjXor) {
+                bgra[idx * 4 + 0] = 0;
+                bgra[idx * 4 + 1] = 0;
+                bgra[idx * 4 + 2] = 0;
+                bgra[idx * 4 + 3] = 255;
+            }
+        }
     }
 
     UploadCursorBGRA(bgra, static_cast<uint32_t>(cx), static_cast<uint32_t>(cy));
@@ -775,6 +807,13 @@ HRESULT DxgiCapture::Initialize(const CaptureConfig& config)
         return hr;
     }
 
+    {
+        DXGI_OUTPUT_DESC outDesc{};
+        if (SUCCEEDED(m_output->GetDesc(&outDesc))) {
+            m_desktopRect = outDesc.DesktopCoordinates;
+        }
+    }
+
     hr = CreateDevice();
     if (FAILED(hr)) {
         Shutdown();
@@ -866,10 +905,63 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
         m_frameAcquired = true;
 
         // ---- 鼠标指针信息 (DXGI 不把指针烘进桌面图像, 必须自己合成) ----
-        // PointerPosition.HotSpot 为零时表示指针不可见 (移出输出范围/正在隐藏)。
-        const bool cursorVisible = frameInfo.PointerPosition.Visible != FALSE;
-        POINT cursorPos{frameInfo.PointerPosition.Position.x,
-                        frameInfo.PointerPosition.Position.y};
+        // 正常移动时优先采用 DXGI 同步提供的 PointerPosition (零额外开销且与桌面同帧);
+        // 仅当 PointerPosition.Visible==false (移出屏幕或拖动窗口被 DWM 暂隐) 时,
+        // 用实时 GetCursorInfo + m_desktopRect 区分"真的移出副屏"与"拖动冻结":
+        //   - 移出副屏到主屏 -> cursorVisible=false, 立刻擦除边界光标;
+        //   - 仍在副屏内拖动 -> cursorVisible=true, 用实时全局坐标防止原地残留。
+        const bool dxgiVis = frameInfo.PointerPosition.Visible != FALSE;
+        const POINT dxgiPos{frameInfo.PointerPosition.Position.x,
+                            frameInfo.PointerPosition.Position.y};
+        bool cursorVisible = dxgiVis;
+        POINT cursorPos = dxgiPos;
+        {
+            CURSORINFO gci{};
+            gci.cbSize = sizeof(gci);
+            const LONG rw = m_desktopRect.right - m_desktopRect.left;
+            const LONG rh = m_desktopRect.bottom - m_desktopRect.top;
+            if (rw > 0 && rh > 0 && ::GetCursorInfo(&gci)) {
+                const bool sysShow = (gci.flags & CURSOR_SHOWING) != 0 &&
+                                     gci.hCursor != nullptr;
+                const bool inRect = sysShow &&
+                    gci.ptScreenPos.x >= m_desktopRect.left &&
+                    gci.ptScreenPos.x < m_desktopRect.right &&
+                    gci.ptScreenPos.y >= m_desktopRect.top &&
+                    gci.ptScreenPos.y < m_desktopRect.bottom;
+                if (!dxgiVis) {
+                    cursorVisible = inRect;
+                    if (inRect) {
+                        LONG lx = gci.ptScreenPos.x - m_desktopRect.left;
+                        LONG ly = gci.ptScreenPos.y - m_desktopRect.top;
+                        if (m_width > 0 && static_cast<LONG>(m_width) != rw) {
+                            lx = static_cast<LONG>(
+                                static_cast<int64_t>(lx) * m_width / rw);
+                        }
+                        if (m_height > 0 && static_cast<LONG>(m_height) != rh) {
+                            ly = static_cast<LONG>(
+                                static_cast<int64_t>(ly) * m_height / rh);
+                        }
+                        cursorPos.x = lx;
+                        cursorPos.y = ly;
+                    }
+                } else if (inRect && dxgiPos.x == m_lastCursorPos.x &&
+                           dxgiPos.y == m_lastCursorPos.y) {
+                    // DXGI 坐标未变 (拖动模态循环可能冻结 PointerPosition), 用全局坐标兜底
+                    LONG lx = gci.ptScreenPos.x - m_desktopRect.left;
+                    LONG ly = gci.ptScreenPos.y - m_desktopRect.top;
+                    if (m_width > 0 && static_cast<LONG>(m_width) != rw) {
+                        lx = static_cast<LONG>(
+                            static_cast<int64_t>(lx) * m_width / rw);
+                    }
+                    if (m_height > 0 && static_cast<LONG>(m_height) != rh) {
+                        ly = static_cast<LONG>(
+                            static_cast<int64_t>(ly) * m_height / rh);
+                    }
+                    cursorPos.x = lx;
+                    cursorPos.y = ly;
+                }
+            }
+        }
         // 指针形状或位置变化 = 桌面需要重绘 (即使 LastPresentTime 没变)
         const bool cursorMoved = (cursorVisible != m_lastCursorVisible) ||
                                  (cursorVisible &&
@@ -997,26 +1089,11 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
                 if (SUCCEEDED(EnsureCursorPipeline(m_copyW, m_copyH))) {
                     UpdateCursorTexture(frameInfo);   // GDI 渲染, 更新 m_sysCursorValid
 
-                    // 位置: 只要坐标有效就更新缓存。
-                    //
-                    // 早期只在 DXGI 报告 Visible=true 时更新, 但实测拖动窗口/
-                    // 按住标题栏移动时 Visible 会短暂变 false, 位置因此停止更新,
-                    // 光标卡在起点不动直到松开鼠标 (实测"原地留一个光标")。
-                    // DXGI 的 Position 在 Visible=false 时通常仍是有效值,
-                    // 只有当它退化为 (0,0) 这种明显无效值时才保留旧缓存。
-                    if (m_cursorPos.x != 0 || m_cursorPos.y != 0) {
-                        m_drawPosX = m_cursorPos.x;
-                        m_drawPosY = m_cursorPos.y;
-                        m_hasDrawPos = true;
-                    }
-                    // 可见性以 GDI (GetCursorInfo) 为准:
-                    // DXGI 的 PointerPosition.Visible 会随指针形状变化抖动,
-                    // 直接用它判断会出现"光标一闪一闪"。
-                    if (m_sysCursorValid && m_hasDrawPos && m_cursorSRV) {
-                        // 减去热点: DXGI 给的是定位点, 位图需从左上角开始画
+                    if (cursorVisible && m_sysCursorValid && m_cursorSRV) {
+                        // 减去热点: 定位点到左上角偏移
                         RenderCursorOnCopy(m_copyW, m_copyH,
-                                           m_drawPosX - m_cursorHotX,
-                                           m_drawPosY - m_cursorHotY);
+                                           cursorPos.x - m_cursorHotX,
+                                           cursorPos.y - m_cursorHotY);
                     }
                 }
             }

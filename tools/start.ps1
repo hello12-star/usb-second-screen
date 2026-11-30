@@ -12,6 +12,8 @@
 #   .\tools\start.ps1 -Bitrate 30m -Fps 60
 #   .\tools\start.ps1 -NoCursor            # 不合成鼠标指针
 #   .\tools\start.ps1 -MonitorName DISPLAY18
+#   .\tools\start.ps1 -Width 2800 -Height 2000  # 指定虚拟屏分辨率
+#   .\tools\start.ps1 -ApkPath .\app-debug.apk  # 未安装时自动安装 APK
 
 [CmdletBinding()]
 param(
@@ -19,7 +21,10 @@ param(
     [string]$Bitrate = '40m',
     [switch]$NoCursor,
     [string]$MonitorName = '',
-    [string]$AdbPath = ''
+    [string]$AdbPath = '',
+    [int]$Width = 0,
+    [int]$Height = 0,
+    [string]$ApkPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -187,7 +192,8 @@ if (-not $chosen) {
     Write-Host "  可能原因与解决办法:" -ForegroundColor Yellow
     Write-Host "    1) 虚拟显示器驱动被禁用 -> 打开设备管理器 > 显示适配器 >"
     Write-Host "       找到 Virtual Display Driver, 右键选择启用设备"
-    Write-Host "    2) 驱动未安装 -> 先安装 VDD (Virtual Display Driver)"
+    Write-Host "    2) 驱动未安装 -> 请从官方仓库下载并安装 Virtual Display Driver (VDD):"
+    Write-Host "       https://github.com/VirtualDrivers/Virtual-Display-Driver"
     Write-Host "    3) 电脑刚重启, 驱动还没加载 -> 等几秒后重试"
     Write-Host ""
     Write-Host "  也可用 -MonitorName 显式指定, 例如: -MonitorName DISPLAY18"
@@ -197,7 +203,11 @@ Write-Host "      虚拟屏: $chosen" -ForegroundColor Green
 
 # ------------------------------------------------------ 2. 校正分辨率
 Write-Host ""
-Write-Host "[2/5] 校正虚拟屏分辨率 (目标 2560x1440)..."
+if ($Width -gt 0 -and $Height -gt 0) {
+    Write-Host "[2/5] 校正虚拟屏分辨率 (目标 ${Width}x${Height})..."
+} else {
+    Write-Host "[2/5] 检查虚拟屏分辨率..."
+}
 
 $modeCode = @'
 using System;
@@ -241,16 +251,20 @@ try {
     Add-Type -TypeDefinition $modeCode -Language CSharp -ErrorAction Stop
     $before = [UssMode]::Current($chosen)
     Write-Host "      当前: $before"
-    if ($before -notmatch '^2560x1440') {
-        $rc = [UssMode]::SetSize($chosen, 2560, 1440)
-        if ($rc -eq 0) {
-            Start-Sleep -Milliseconds 800
-            Write-Host "      已切换为: $([UssMode]::Current($chosen))" -ForegroundColor Green
+    if ($Width -gt 0 -and $Height -gt 0) {
+        if ($before -notmatch "^${Width}x${Height}") {
+            $rc = [UssMode]::SetSize($chosen, $Width, $Height)
+            if ($rc -eq 0) {
+                Start-Sleep -Milliseconds 800
+                Write-Host "      已切换为: $([UssMode]::Current($chosen))" -ForegroundColor Green
+            } else {
+                Write-Host "      切换失败 (rc=$rc), 将沿用当前分辨率" -ForegroundColor Yellow
+            }
         } else {
-            Write-Host "      切换失败 (rc=$rc), 将沿用当前分辨率" -ForegroundColor Yellow
+            Write-Host "      分辨率已正确, 无需调整" -ForegroundColor Green
         }
     } else {
-        Write-Host "      分辨率已正确, 无需调整" -ForegroundColor Green
+        Write-Host "      保持当前分辨率 (未指定 -Width/-Height)" -ForegroundColor Green
     }
 } catch {
     Write-Host "      分辨率校正跳过: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -290,9 +304,20 @@ for ($try = 1; $try -le 3; $try++) {
 }
 
 if ($dev.Timeout) {
-    Write-Host "[错误] adb 无响应 (devices 超时)" -ForegroundColor Red
+    Write-Host "      adb 无响应, 尝试自动清理并重启 adb daemon..." -ForegroundColor Yellow
+    & taskkill /IM adb.exe /F > $null 2>&1
+    $adbLog = Join-Path $env:TEMP 'adb.log'
+    if (Test-Path $adbLog) { Remove-Item $adbLog -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 800
+    $null = Invoke-Adb -AdbArgs @('start-server') -TimeoutSec 40
+    Start-Sleep -Seconds 2
+    $dev = Invoke-Adb -AdbArgs @('devices') -TimeoutSec 30
+}
+
+if ($dev.Timeout) {
+    Write-Host "[错误] adb 无响应 (自动重启后仍超时)" -ForegroundColor Red
     Write-Host "       请拔插 USB 线后重试; 若持续无响应, 手动执行:" -ForegroundColor Yellow
-    Write-Host "       adb kill-server ; adb start-server"
+    Write-Host "       taskkill /IM adb.exe /F ; del `$env:TEMP\adb.log ; adb start-server"
     exit 1
 }
 if ($dev.Out -notmatch 'device\s*$') {
@@ -305,6 +330,24 @@ if ($dev.Out -notmatch 'device\s*$') {
     Write-Host "      2) 在平板上开启 USB 调试"
     Write-Host "      3) 若显示 unauthorized, 在平板上点允许"
     exit 1
+}
+
+$pkgCheck = Invoke-Adb -AdbArgs @('shell', 'pm', 'list', 'packages', 'com.usbsecondscreen') -TimeoutSec 15
+if ($pkgCheck.Out -notmatch 'com\.usbsecondscreen') {
+    if ($ApkPath -and (Test-Path $ApkPath)) {
+        Write-Host "      平板未安装 App, 正在安装: $ApkPath" -ForegroundColor Yellow
+        $inst = Invoke-Adb -AdbArgs @('install', '-r', $ApkPath) -TimeoutSec 60
+        if (-not $inst.Ok) {
+            Write-Host "[错误] APK 安装失败" -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "      APK 安装成功" -ForegroundColor Green
+    } else {
+        Write-Host "[错误] 平板未安装 USB Second Screen App (com.usbsecondscreen)" -ForegroundColor Red
+        Write-Host "       请先安装 APK, 或传入 -ApkPath 参数自动安装:" -ForegroundColor Yellow
+        Write-Host "       .\tools\start.ps1 -ApkPath android\app\build\outputs\apk\debug\app-debug.apk"
+        exit 1
+    }
 }
 
 $null = Invoke-Adb -AdbArgs @('shell', 'am', 'force-stop', 'com.usbsecondscreen') -TimeoutSec 15

@@ -117,9 +117,6 @@ public:
 
     uint32_t GetWidth() const;
     uint32_t GetHeight() const;
-
-    // 被帧率节流丢弃的帧数 (诊断: 区分「节流丢帧」与「DXGI 没给新帧」)
-    uint64_t GetThrottleDropCount() const { return m_throttleDrops; }
     uint32_t GetTargetFps() const;
 
     // ---- 鼠标指针状态 ----
@@ -246,10 +243,10 @@ private:
     // 若发送 burst 快于屏幕物理刷新率, 平板端会丢 P 帧,
     // H.265 参考链断裂 -> 持续花屏。
     int64_t m_lastSentWallUs = 0;      // 上一帧发出时刻 (us)
-    uint64_t m_throttleDrops = 0;      // 被限速丢弃的帧数 (诊断)
 
     uint32_t m_width = 0;
     uint32_t m_height = 0;
+    RECT m_desktopRect{};          // 当前输出在虚拟桌面中的坐标范围
 };
 
 } // namespace capture

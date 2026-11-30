@@ -203,8 +203,8 @@ int main(int argc, char** argv) {
 
     // ---- 3. 跑主循环: 纯采集 + 编码, 不做任何网络发送 ----
     std::printf("\n开始测量 %d 秒 (无网络, 纯管线)...\n", seconds);
-    std::printf("%6s %8s %8s %10s %10s %10s\n",
-                "秒", "收到", "编码帧", "fps", "编码ms", "节流丢");
+    std::printf("%6s %8s %8s %10s %10s\n",
+                "秒", "收到", "编码帧", "fps", "编码ms");
 
     const int64_t startUs = NowUs();
     const int64_t endUs = startUs + static_cast<int64_t>(seconds) * 1000000;
@@ -221,7 +221,6 @@ int main(int argc, char** argv) {
     uint64_t windowAcquired = 0;
     uint64_t windowEncoded = 0;
     uint64_t windowEncodeUs = 0;
-    int lastThrottle = 0;
 
     while (true) {
         const int64_t now = NowUs();
@@ -281,11 +280,8 @@ int main(int argc, char** argv) {
         const int64_t elapsed = now - windowStartUs;
         if (elapsed >= 1000000) {
             const double secs = static_cast<double>(elapsed) / 1e6;
-            const int throttle = static_cast<int>(capture.GetThrottleDropCount());
-            const int throttleDelta = throttle - lastThrottle;
-            lastThrottle = throttle;
 
-            std::printf("%6.1f %8llu %8llu %8.1f %10.2f %10d\n",
+            std::printf("%6.1f %8llu %8llu %8.1f %10.2f\n",
                         static_cast<double>(now - startUs) / 1e6,
                         static_cast<unsigned long long>(windowAcquired),
                         static_cast<unsigned long long>(windowEncoded),
@@ -293,8 +289,7 @@ int main(int argc, char** argv) {
                         windowEncoded > 0
                             ? static_cast<double>(windowEncodeUs) /
                                   static_cast<double>(windowEncoded) / 1000.0
-                            : 0.0,
-                        throttleDelta);
+                            : 0.0);
 
             windowStartUs = now;
             windowAcquired = 0;
@@ -312,8 +307,6 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(totalEncoded));
     std::printf("跳过静态帧    : %llu\n",
                 static_cast<unsigned long long>(totalStatic));
-    std::printf("节流丢帧      : %llu\n",
-                static_cast<unsigned long long>(capture.GetThrottleDropCount()));
     std::printf("平均 fps      : %.1f  (目标 %u)\n",
                 static_cast<double>(totalEncoded) / totalSecs, fps);
     std::printf("平均编码耗时  : %.2f ms/帧\n",

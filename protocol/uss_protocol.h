@@ -269,8 +269,6 @@ struct VideoStats {
 // 表现为"指针位置和实际内容对不上"。
 //
 // CursorX/Y 为 -1 表示本帧无指针信息 (解码端保持上次状态)。
-// [PTS(8B)] [Flags(1B)] [Size(4B)] [Payload(变长)]
-// Total = 13 + Size
 
 struct VideoFrameHeader {
     uint64_t pts;           // 显示时间戳 (us)

@@ -709,37 +709,6 @@ bool Session::sendHeartbeat() {
     return sendCtrlFrame(protocol::CtrlMsgType::HEARTBEAT, fullFrame);
 }
 
-// 上报鼠标指针位置 (由 Android 端叠加绘制)。
-// DXGI 的桌面图像不含指针, 因此坐标必须单独传;
-// PC 端不做 GPU 合成, 避免每帧全屏 CopyResource 的显存带宽开销。
-//
-// 【限频】指针消息是"尽力而为"的提示性数据, 不需要 60Hz。
-// 它与触摸事件共用控制通道锁 (controlSendMutex_), 若每帧都发,
-// 频繁点击时会与输入事件抢锁, 阻塞采集主循环 (实测表现为卡顿+闪烁)。
-// 限制到 30Hz, 视觉上仍流畅, 锁竞争减半。
-bool Session::sendCursorPos() {
-    const int64_t now = nowUs();
-    if (now - lastCursorSendUs_ < 33000) {   // 30Hz
-        return true;
-    }
-    lastCursorSendUs_ = now;
-
-    const POINT pos = capture_.GetCursorPos();
-    protocol::CursorPos msg{};
-    msg.x = static_cast<int16_t>(pos.x);
-    msg.y = static_cast<int16_t>(pos.y);
-    msg.visible = capture_.IsCursorVisible() ? 1 : 0;
-    const std::vector<uint8_t> fullFrame = codec::encodeCursorPos(msg);
-    // 走"尽力而为"路径: 发送失败不断链 (指针丢了不影响投屏可用性)
-    const uint8_t* payload = nullptr;
-    uint16_t length = 0;
-    if (!stripCtrlHeader(fullFrame, &payload, &length)) {
-        return false;
-    }
-    return transport_.sendControlMessageBestEffort(protocol::CtrlMsgType::CURSOR_POS,
-                                                  payload, length);
-}
-
 void Session::sendVideoConfig() {
     protocol::VideoConfig config{};
     config.width = videoWidth_;
@@ -1143,11 +1112,10 @@ void Session::logStats(int64_t nowUsValue) {
         const double encAvg = profEncodeCount_ ? (profEncodeUs_ / 1000.0 / profEncodeCount_) : 0.0;
         const double sndAvg = profSendCount_ ? (profSendUs_ / 1000.0 / profSendCount_) : 0.0;
         LogInfo("  耗时: 采集等待 %.1fms(n=%llu), 编码 %.2fms(n=%llu), 发送 %.2fms(n=%llu), "
-                "采集层丢帧 %llu, 上层限速丢帧 %llu",
+                "上层限速丢帧 %llu",
                 acqAvg, static_cast<unsigned long long>(profAcquireCount_), encAvg,
                 static_cast<unsigned long long>(profEncodeCount_), sndAvg,
                 static_cast<unsigned long long>(profSendCount_),
-                static_cast<unsigned long long>(capture_.GetThrottleDropCount()),
                 static_cast<unsigned long long>(statsRateLimited_));
     }
     // ---- 端到端延迟估计 (A6): PC 段(编码+发送) + 链路(RTT/2) + Android 段(渲染) ----
@@ -1241,6 +1209,8 @@ void Session::onControlMessage(protocol::CtrlMsgType type, const uint8_t* data,
     }
 
     case protocol::CtrlMsgType::ORIENTATION_CHANGE: {
+        // Android 端已锁定横屏 (D6), 此消息默认不会到达;
+        // 保留分支以维持协议兼容与虚拟屏被动变化场景。
         protocol::OrientationChange change{};
         if (!codec::decodeOrientationChange(data, length, change)) {
             LogWarn("解析 OrientationChange 失败");

@@ -155,8 +155,7 @@ class VideoDecoder(private val listener: Listener) {
      * @return true = 启动成功; false = 无可用解码器或配置失败 (onDecoderError 已回调)
      */
     @Synchronized
-    fun start(width: Int, height: Int, preferredMime: String, surface: Surface,
-              rotationDegrees: Int = 0): Boolean {
+    fun start(width: Int, height: Int, preferredMime: String, surface: Surface): Boolean {
         // 自愈: 无条件释放残留 codec (异常退出/EOS 退出可能未释放)
         shutdownForRestart()
         if (width <= 0 || height <= 0) {
@@ -196,15 +195,7 @@ class VideoDecoder(private val listener: Listener) {
             // KEY_LOW_LATENCY: API 30+
             format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
-        // 不设 KEY_ROTATION。
-        // 为什么: 虚拟屏已固定为横屏 (2560x1440 orient=0), 编码内容本身就是正立的,
-        // 解码输出再叠加旋转会导致画面 180° 颠倒 (实测)。
-        // 早前用 KEY_ROTATION=display.rotation 补偿"虚拟屏被转成竖屏"的问题,
-        // 现在虚拟屏已是横屏, 该补偿反而成为错误来源; 而且 display.rotation 会随
-        // 设备晃动抖动 (270→0→270→180→270), 触发解码器反复重建。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && rotationDegrees != 0) {
-            // 保留参数以兼容调用方, 但不再写入 MediaFormat
-        }
+        // 不设 KEY_ROTATION (Android 端已锁定横屏, 虚拟屏内容本身正立)
 
         try {
             // configure(format, surface, null, 0): 输出直接渲染到 Surface
@@ -307,106 +298,8 @@ class VideoDecoder(private val listener: Listener) {
     // ==================== 码流完整性诊断 (临时, 定位花屏) ====================
     // 只读检查, 不改数据, 不影响解码。发现异常时打出原始字节前缀。
     //
-    // 要区分的三类:
-    //   A. 码流结构性损坏 (无起始码 / NAL 类型非法 / 长度与 NAL 不符)
-    //   B. 码流合法但缺关键参数集 (IDR 前没有 VPS/SPS/PPS) -> 参考链断裂
-    //   C. 码流完全正常 -> 问题在解码器/Surface/渲染
-
-    private val diagFrames = java.util.concurrent.atomic.AtomicLong(0)
-    private val diagNoStartCode = java.util.concurrent.atomic.AtomicLong(0)
-    private val diagBadNalType = java.util.concurrent.atomic.AtomicLong(0)
-    private val diagTruncated = java.util.concurrent.atomic.AtomicLong(0)
-    private val diagIdrWithoutVps = java.util.concurrent.atomic.AtomicLong(0)
-    private var diagSawVpsSpsPps = false
-    private var diagVpsCount = 0L
-    private var diagSpsCount = 0L
-    private var diagPpsCount = 0L
-    private var diagIdrCount = 0L
+    // 诊断: 区分「输入队列满丢帧」与「输入缓冲不可用丢帧」
     private val diagInputNoBuffer = java.util.concurrent.atomic.AtomicLong(0)
-
-    private fun checkStreamDiag(pts: Long, flags: Int, data: ByteArray) {
-        val n = diagFrames.incrementAndGet()
-
-        // 每帧都必须扫描并更新累计计数 (不能被采样逻辑跳过, 否则统计数据失真)
-        var hasVps = false
-        var hasSps = false
-        var hasPps = false
-        var hasIdr = false
-        var badNal = 0
-        if (data.size >= 5) {
-            var i = 0
-            while (i < data.size - 3) {
-                if (data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
-                    data[i + 2] == 1.toByte()) {
-                    if (i + 3 < data.size) {
-                        val t = (data[i + 3].toInt() shr 1) and 0x3F
-                        when (t) {
-                            32 -> hasVps = true
-                            33 -> hasSps = true
-                            34 -> hasPps = true
-                            19, 20 -> hasIdr = true      // IDR_W_RADL / IDR_N_LP
-                        }
-                        if (t < 0 || t > 40) badNal++
-                    }
-                    i += 3
-                } else {
-                    i++
-                }
-            }
-        }
-        if (hasVps) diagVpsCount++
-        if (hasSps) diagSpsCount++
-        if (hasPps) diagPpsCount++
-        if (hasIdr) diagIdrCount++
-        if (hasVps && hasSps && hasPps) diagSawVpsSpsPps = true
-        if (badNal > 0) diagBadNalType.incrementAndGet()
-
-        // ---- 以下只决定是否打印 ----
-        val isFirst4 = n <= 6
-        val periodic = n % 120L == 0L
-        if (!isFirst4 && !periodic) return
-
-        val hex = buildString {
-            val lim = minOf(data.size, 24)
-            for (i in 0 until lim) {
-                append(String.format("%02X", data[i]))
-                if (i != lim - 1) append(' ')
-            }
-        }
-
-        if (data.size < 5) {
-            diagTruncated.incrementAndGet()
-            android.util.Log.w("USS-Stream",
-                "#$n 帧过短 size=${data.size} flags=$flags 头部=[$hex]")
-            return
-        }
-
-        // Annex-B 起始码: 00 00 00 01 或 00 00 01
-        val okay = (data[0] == 0.toByte() && data[1] == 0.toByte() &&
-                    ((data[2] == 1.toByte()) ||
-                     (data[2] == 0.toByte() && data[3] == 1.toByte())))
-        if (!okay) {
-            diagNoStartCode.incrementAndGet()
-            android.util.Log.w("USS-Stream",
-                "#$n 无 Annex-B 起始码 size=${data.size} flags=$flags 头部=[$hex]")
-            return
-        }
-
-        // 有关键帧但从未见过参数集 -> 参考链必然断裂
-        if ((hasIdr || (flags and FrameFlag.KEY_FRAME != 0)) && !diagSawVpsSpsPps) {
-            diagIdrWithoutVps.incrementAndGet()
-            android.util.Log.w("USS-Stream",
-                "#$n IDR 之前未收到 VPS/SPS/PPS! flags=$flags 头部=[$hex]")
-        }
-
-        android.util.Log.d("USS-Stream",
-            "#$n size=${data.size} flags=$flags " +
-            "本帧[VPS=${if (hasVps) 1 else 0} SPS=${if (hasSps) 1 else 0} " +
-            "PPS=${if (hasPps) 1 else 0} IDR=${if (hasIdr) 1 else 0}] " +
-            "累计[VPS=$diagVpsCount SPS=$diagSpsCount PPS=$diagPpsCount IDR=$diagIdrCount] " +
-            "异常[无起始码=${diagNoStartCode.get()} 非法NAL=${diagBadNalType.get()} " +
-            "过短=${diagTruncated.get()} IDR无参数集=${diagIdrWithoutVps.get()}]")
-    }
 
     /** 清空积压帧并 flush 解码器 (分辨率/码流切换时使用) */
     fun flush() {
@@ -556,12 +449,10 @@ class VideoDecoder(private val listener: Listener) {
      */
     fun logDropStats() {
         android.util.Log.d("USS-Stats",
-            "收到=${diagFrames.get()} 渲染=${drainedCount.get()} " +
+            "渲染=${drainedCount.get()} " +
             "输入缓冲不可用丢帧=${diagInputNoBuffer.get()} " +
             "队列溢出丢帧=${droppedFrames.get() - diagInputNoBuffer.get()} " +
-            "队列当前=${pendingFrames.size} " +
-            "码流异常[无起始码=${diagNoStartCode.get()} 非法NAL=${diagBadNalType.get()} " +
-            "过短=${diagTruncated.get()} IDR无参数集=${diagIdrWithoutVps.get()}]")
+            "队列当前=${pendingFrames.size}")
     }
 
     /** 排空解码器输出, 渲染到 Surface */

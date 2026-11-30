@@ -40,9 +40,6 @@ class VideoSurfaceView @JvmOverloads constructor(
 
         /** Surface 已销毁, 解码器必须停止渲染 */
         fun onSurfaceDestroyed()
-
-        /** 屏幕旋转到新方向 (0 / 90 / 180 / 270, 单位: 度) */
-        fun onRotationChanged(rotation: Int)
     }
 
     /** 事件监听器, 由服务层注入 */
@@ -68,10 +65,6 @@ class VideoSurfaceView @JvmOverloads constructor(
             }
         }
 
-    /** 当前屏幕旋转角度 (0 / 90 / 180 / 270) */
-    var rotationDegrees: Int = 0
-        private set
-
     init {
         // 注册 Surface 生命周期回调 (Surface 创建/销毁/变化)
         holder.addCallback(this)
@@ -83,13 +76,11 @@ class VideoSurfaceView @JvmOverloads constructor(
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         // Surface 就绪: 通知解码器绑定渲染目标
-        notifyRotationIfChanged()
         listener?.onSurfaceReady(holder)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        // 尺寸/格式变化 (含旋转触发): 重新通知, 解码器按需重建
-        notifyRotationIfChanged()
+        // 尺寸/格式变化: 重新通知, 解码器按需重建
         listener?.onSurfaceReady(holder)
     }
 
@@ -105,13 +96,10 @@ class VideoSurfaceView @JvmOverloads constructor(
         if (fullscreenSensor) {
             applyFullscreenSensor()
         }
-        notifyRotationIfChanged()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // 系统配置变化 (旋转/屏幕尺寸) 时重新检测旋转
-        notifyRotationIfChanged()
     }
 
     // 视频内容宽高比 (Windows 虚拟屏固定 2560x1600 = 16:10)
@@ -126,7 +114,6 @@ class VideoSurfaceView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        notifyRotationIfChanged()
     }
 
     /** 沉浸式全屏 + fullSensor 自动旋转 */
@@ -150,24 +137,5 @@ class VideoSurfaceView @JvmOverloads constructor(
         // 锁定后 display.rotation 恒为 90, 画面方向稳定。
         (context as? Activity)?.requestedOrientation =
             ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-    }
-
-    // ==================== 旋转检测 ====================
-
-    /** 检测 Display 旋转, 与上次不同时回调 Listener */
-    private fun notifyRotationIfChanged() {
-        // View.getDisplay() 返回当前所在 Display; 未附着窗口时为 null
-        val display = display ?: return
-        // Display.getRotation(): Surface.ROTATION_0/90/180/270
-        val newRotation = when (display.rotation) {
-            android.view.Surface.ROTATION_90 -> 90
-            android.view.Surface.ROTATION_180 -> 180
-            android.view.Surface.ROTATION_270 -> 270
-            else -> 0
-        }
-        if (newRotation != rotationDegrees) {
-            rotationDegrees = newRotation
-            listener?.onRotationChanged(newRotation)
-        }
     }
 }

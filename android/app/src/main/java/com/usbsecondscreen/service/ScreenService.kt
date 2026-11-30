@@ -118,7 +118,6 @@ class ScreenService : Service() {
     /** Windows 下发的视频配置 (CONFIG_VIDEO / HANDSHAKE_REQUEST) */
     @Volatile
     private var videoWidth = 0
-    private var currentRotation = 0  // 平板物理方向, 用于解码输出旋转
 
     @Volatile
     private var videoHeight = 0
@@ -384,20 +383,6 @@ class ScreenService : Service() {
         )
     }
 
-    /** 旋转通知: ORIENTATION_CHANGE (0/90/180/270) */
-    private fun sendOrientationChange(rotation: Int) {
-        val view = displayView ?: return
-        adb.sendFrame(
-            ProtocolCodec.encodeOrientationChange(
-                OrientationChange(
-                    rotation = rotation,
-                    screenWidth = view.width,
-                    screenHeight = view.height,
-                )
-            )
-        )
-    }
-
     // ==================== 解码器管理 ====================
 
     /** Surface 就绪且已知视频参数时启动解码器 (decoderLock 串行化, 可重入) */
@@ -428,7 +413,7 @@ class ScreenService : Service() {
                 VideoCodec.AV1.code -> MIME_AV1
                 else -> VideoDecoder.MIMETYPE_HEVC
             }
-            if (decoder.start(videoWidth, videoHeight, mime, target, currentRotation)) {
+            if (decoder.start(videoWidth, videoHeight, mime, target)) {
                 // 已有流的情况下请求关键帧, 避免花屏
                 adb.sendFrame(ProtocolCodec.encodeRequestIdr())
             }
@@ -487,19 +472,6 @@ class ScreenService : Service() {
                 surface = null
                 surfaceIdentity = 0 // 归零: 下次 onSurfaceReady 强制视为 Surface 变化并重绑
                 decoder.stop()
-            }
-        }
-
-        override fun onRotationChanged(rotation: Int) {
-            // 平板物理方向变化: 用 KEY_ROTATION 让画面转正, 重建解码器应用新方向
-            android.util.Log.d("USS-Svc", "onRotationChanged: $rotation")
-            synchronized(decoderLock) {
-                currentRotation = rotation
-                if (decoder.isRunning()) {
-                    decoder.stop()
-                    maybeStartDecoder()
-                    adb.sendFrame(ProtocolCodec.encodeRequestIdr())
-                }
             }
         }
     }

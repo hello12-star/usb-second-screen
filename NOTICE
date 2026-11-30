@@ -1,0 +1,13 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+
+This project incorporates or relies upon the following third-party components:
+
+1. nv-codec-headers (FFmpeg)
+   - Location: third_party/nvenc12/nvEncodeAPI.h
+   - Source:   https://github.com/FFmpeg/nv-codec-headers
+   - License:  MIT License
+
+2. Virtual-Display-Driver (VDD)
+   - Usage:    External virtual display driver required at runtime (not bundled in this repository)
+   - Source:   https://github.com/VirtualDrivers/Virtual-Display-Driver
+   - License:  MIT License
