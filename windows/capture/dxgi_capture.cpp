@@ -597,7 +597,6 @@ void DxgiCapture::ReleaseCursorPipeline()
     m_cursorTexH = 0;
     m_lastHCursor = nullptr;   // 强制下次重新渲染光标位图
     m_sysCursorValid = false;
-    m_hasDrawPos = false;
     m_cursorHotX = 0;
     m_cursorHotY = 0;
 }

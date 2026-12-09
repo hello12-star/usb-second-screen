@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.3.2] - 2026-12-09
+
+### Fixes
+- **Target vs. Effective Bitrate in the Tablet Settings Dialog**: The dialog now shows both the user-set target bitrate and the bitrate the PC encoder is currently using (the two differ while the adaptive loop is throttling). No protocol change: the effective value keeps coming from `CONFIG_VIDEO`, the target is tracked locally from the handshake and from the user's own requests.
+- **Target Preserved Across Reconnects**: `HANDSHAKE_REQUEST.maxBitrate` now carries the PC's current target bitrate instead of the launch parameter, so reconnecting no longer resets the target shown on the tablet.
+- **Bitrate Spinner Default**: The spinner now defaults to the target value rather than the effective value, so pressing "Apply" without touching the selection can no longer lower the target to a congestion-reduced value. Both values stay in the list and are labelled.
+
+### Cleanup
+- Removed the last unused `DxgiCapture` members (`m_cursorShapeBuf`, `m_drawPosX`, `m_drawPosY`, `m_hasDrawPos`).
+
 ## [v0.3.1] - 2026-12-01
 
 ### Fixes

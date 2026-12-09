@@ -588,7 +588,9 @@ bool Session::sendHandshakeRequest() {
     request.codec = static_cast<uint8_t>((opts_.codec == CodecPreference::H264)
                                              ? protocol::VideoCodec::H264
                                              : protocol::VideoCodec::H265);
-    request.maxBitrate = opts_.bitrateBps;
+    // 取当前目标码率而非启动参数: 重新握手后平板端靠它显示"目标码率",
+    // 用启动参数会把用户通过 BITRATE_ADAPT 设定的目标冲掉。
+    request.maxBitrate = baseBitrateBps_.load();
 
     // codec::encodeXxx 输出完整帧; sendCtrlFrame 会剥掉 3 字节头再交给传输层
     const std::vector<uint8_t> fullFrame = codec::encodeHandshakeRequest(request);

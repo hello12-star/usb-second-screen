@@ -34,6 +34,14 @@ import com.usbsecondscreen.usb.ProtocolCodec
 import com.usbsecondscreen.usb.VideoStats
 import com.usbsecondscreen.usb.VideoCodec
 
+/** 设置面板展示用的流参数快照 */
+data class StreamInfo(
+    val targetBitrateBps: Int,
+    val currentBitrateBps: Int,
+    val fps: Int,
+    val summary: String
+)
+
 /**
  * USB Second Screen - 前台服务 (foregroundServiceType=connectedDevice)。
  *
@@ -52,6 +60,7 @@ import com.usbsecondscreen.usb.VideoCodec
  *  Windows → adb reverse → AdbConnection 视频读线程 → onVideoFrame → VideoDecoder "uss-decode" → SurfaceView
  *  MotionEvent → TouchCollector "uss-input" → AdbConnection 控制写线程 → adb reverse → Windows
  */
+
 class ScreenService : Service() {
 
     /** 服务状态 (供 MainActivity 展示连接状态) */
@@ -130,6 +139,13 @@ class ScreenService : Service() {
 
     @Volatile
     private var videoBitrateBps: Int = 40_000_000
+
+    /**
+     * 用户设定的目标码率 (bps): 来源只有握手 maxBitrate 与设置面板的请求值。
+     * PC 端自适应下调后不会改它, 因此与 videoBitrateBps (当前生效值) 可能不同。
+     */
+    @Volatile
+    private var targetBitrateBps: Int = 40_000_000
 
     // ==================== 生命周期 ====================
 
@@ -229,7 +245,8 @@ class ScreenService : Service() {
     fun requestBitrate(bitrateBps: Int): Boolean {
         if (bitrateBps <= 0) return false
         val ok = adb.sendFrame(ProtocolCodec.encodeBitrateAdapt(bitrateBps))
-        if (ok) videoBitrateBps = bitrateBps
+        // 只更新目标值; 生效值等 PC 端重建编码器后的 CONFIG_VIDEO 同步
+        if (ok) targetBitrateBps = bitrateBps
         return ok
     }
 
@@ -242,7 +259,7 @@ class ScreenService : Service() {
     fun requestIdr(): Boolean = adb.sendFrame(ProtocolCodec.encodeRequestIdr())
 
     /** 获取当前视频流参数摘要 (供设置弹窗展示) */
-    fun getStreamInfo(): Triple<Int, Int, String> {
+    fun getStreamInfo(): StreamInfo {
         val codecStr = when (videoCodec) {
             VideoCodec.H264.code -> "H.264"
             VideoCodec.AV1.code -> "AV1"
@@ -252,14 +269,16 @@ class ScreenService : Service() {
         val p95Ms = decoder.renderDelayP95Us() / 1000.0
         val summary = if (videoWidth > 0 && videoHeight > 0) {
             String.format(
-                "%dx%d @ %d fps · %s · %.0f Mbps\n解码延迟 P50: %.1f ms / P95: %.1f ms · 丢帧: %d",
+                "%dx%d @ %d fps · %s\n目标码率 %.0f Mbps / 当前生效 %.0f Mbps\n" +
+                    "解码延迟 P50: %.1f ms / P95: %.1f ms · 丢帧: %d",
                 videoWidth, videoHeight, videoFps, codecStr,
-                videoBitrateBps / 1_000_000.0, p50Ms, p95Ms, decoder.droppedFrameCount
+                targetBitrateBps / 1_000_000.0, videoBitrateBps / 1_000_000.0,
+                p50Ms, p95Ms, decoder.droppedFrameCount
             )
         } else {
             "尚未建立视频流"
         }
-        return Triple(videoBitrateBps, videoFps, summary)
+        return StreamInfo(targetBitrateBps, videoBitrateBps, videoFps, summary)
     }
 
     /**
@@ -375,6 +394,7 @@ class ScreenService : Service() {
             videoCodec = request.codec
             videoFps = request.refreshRate
             videoBitrateBps = request.maxBitrate
+            targetBitrateBps = request.maxBitrate
         }
 
         val dm = resources.displayMetrics

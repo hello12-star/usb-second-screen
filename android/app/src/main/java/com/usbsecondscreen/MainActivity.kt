@@ -208,25 +208,33 @@ class MainActivity : Activity() {
      *
      * 帧率不在此处提供: Hz 由 PC 端启动参数 / 虚拟屏设置决定
      * (平板侧改 Hz 需要重建编码器且依赖虚拟屏实际刷新率, 故收敛到 PC 端)。
-     * 码率是"目标值": PC 端会自适应逼近该值, 链路/解码受限时可能下调,
-     * 并在 PC 日志中给出告警 —— 弹窗内的说明文字如实告知这一点。
+     * 码率区分两个值: 目标码率 (用户设定, PC 端自适应逼近) 与当前生效码率
+     * (PC 端实际编码码率, 由 CONFIG_VIDEO 同步, 拥塞时会被下调)。
      */
     private fun showSettingsDialog() {
         val svc = service
         val streamInfo = svc?.getStreamInfo()
-        val infoText = streamInfo?.third ?: "未连接 PC 端"
-        val currentBps = streamInfo?.first ?: 40_000_000
+        val infoText = streamInfo?.summary ?: "未连接 PC 端"
+        val targetBps = streamInfo?.targetBitrateBps ?: 40_000_000
+        val currentBps = streamInfo?.currentBitrateBps ?: targetBps
 
-        // 选项 = 常用档位 ∪ 当前生效值 (避免当前值不在列表时, 用户只改其他项
-        // 却意外把码率改成默认档)。单位 Mbps, 升序去重。
+        // 选项 = 常用档位 ∪ 目标值 ∪ 当前生效值。单位 Mbps, 升序去重。
+        // 默认选中目标值: 自适应下调后当前值会低于目标, 若默认选中当前值,
+        // 用户只想点"应用"就会把目标悄悄改成下调后的值。
+        val targetMbps = Math.round(targetBps / 1_000_000.0).toInt().coerceAtLeast(1)
         val currentMbps = Math.round(currentBps / 1_000_000.0).toInt().coerceAtLeast(1)
-        val mbpsOptions = (intArrayOf(10, 20, 40, 60, 80) + currentMbps)
+        val mbpsOptions = (intArrayOf(10, 20, 40, 60, 80) + targetMbps + currentMbps)
             .distinct()
             .sorted()
         val bitrateLabels = mbpsOptions.map {
-            if (it == currentMbps) "$it Mbps (当前)" else "$it Mbps"
+            when {
+                it == targetMbps && it == currentMbps -> "$it Mbps (目标/当前)"
+                it == targetMbps -> "$it Mbps (目标)"
+                it == currentMbps -> "$it Mbps (当前生效)"
+                else -> "$it Mbps"
+            }
         }
-        val bpsIdx = mbpsOptions.indexOf(currentMbps).coerceAtLeast(0)
+        val bpsIdx = mbpsOptions.indexOf(targetMbps).coerceAtLeast(0)
 
         val density = resources.displayMetrics.density
         val pad = (16 * density).toInt()
@@ -252,8 +260,8 @@ class MainActivity : Activity() {
             })
             addView(bitrateSpinner)
             addView(TextView(context).apply {
-                text = "PC 端会自动逼近该目标值; 若受 USB 链路或平板解码能力限制," +
-                    "实际生效值可能更低, 并在 PC 日志中提示。"
+                text = "PC 端会自动逼近目标值; 若受 USB 链路或平板解码能力限制," +
+                    "当前生效值可能更低。"
                 textSize = 11f
                 setPadding(0, gap, 0, 0)
             })
@@ -264,11 +272,11 @@ class MainActivity : Activity() {
             .setView(container)
             .setPositiveButton("应用") { _, _ ->
                 if (svc != null) {
-                    val targetBps = mbpsOptions[bitrateSpinner.selectedItemPosition] * 1_000_000
-                    if (targetBps != currentBps && svc.requestBitrate(targetBps)) {
+                    val selectedBps = mbpsOptions[bitrateSpinner.selectedItemPosition] * 1_000_000
+                    if (selectedBps != targetBps && svc.requestBitrate(selectedBps)) {
                         Toast.makeText(
                             this,
-                            "已请求目标码率 ${targetBps / 1_000_000} Mbps (PC 端将自适应逼近)",
+                            "已请求目标码率 ${selectedBps / 1_000_000} Mbps (PC 端将自适应逼近)",
                             Toast.LENGTH_SHORT
                         ).show()
                     }

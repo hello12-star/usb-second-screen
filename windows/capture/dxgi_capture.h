@@ -197,14 +197,9 @@ private:
     ComPtr<ID3D11ShaderResourceView> m_cursorSRV;
     uint32_t m_cursorTexW = 0;
     uint32_t m_cursorTexH = 0;
-    std::vector<uint8_t> m_cursorShapeBuf;   // (保留) DXGI 形状缓冲, 当前未使用
     // GDI 光标位图缓存: 同一 HCURSOR 句柄表示形状未变, 无需重新渲染
     void* m_lastHCursor = nullptr;           // HCURSOR (void* 避免头文件依赖)
     bool m_sysCursorValid = false;           // GetCursorInfo 是否报告光标可见
-    // 实际绘制用的坐标缓存: 避免 DXGI Visible 抖动时坐标跳到 (0,0)
-    int32_t m_drawPosX = 0;
-    int32_t m_drawPosY = 0;
-    bool m_hasDrawPos = false;
     // 光标热点: 指针定位点相对位图左上角的偏移, 绘制时需减去
     int32_t m_cursorHotX = 0;
     int32_t m_cursorHotY = 0;

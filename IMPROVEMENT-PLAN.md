@@ -90,6 +90,7 @@
 - **配合 D5/D6**: 删除 Android 旋转检测链路（`VideoSurfaceView.notifyRotationIfChanged`/`onRotationChanged`、`ScreenService.onRotationChanged`、`VideoDecoder.rotationDegrees` 空参数）；README 依赖表修正（核实 `aoa_host.cpp` 实际使用 WinUSB API 而非 libusb，删除不准确的 libusb 声明）。
 - **README 重写要点**: 实际架构图（ADB 隧道版）；前置条件清单（USB 调试、adb、NVIDIA GPU、VDD 安装）；能力矩阵（支持: 横屏/触摸/压感/指针/断线重连；不支持: 音频/键盘/竖屏/旋转/AOA）；性能数据填入 A6 实测值。现有 `上手指南.md`/`使用说明.md`/`ANDROID-安装指南.md` 内容合并进 README，旧文件删除或移 `docs/`。
 - **状态**: ✅ **已完成（2026-11-30）**。已清理 VideoDecoder.checkStreamDiag 及死计数器、Session::sendCursorPos/lastCursorSendUs_、DxgiCapture::m_throttleDrops/GetThrottleDropCount（含 uss_bench.cpp）及 uss_protocol.h 13B 残留注释；重写 README.md 与 README.zh-CN.md 并删除旧指南文件。
+- **v0.3.2 收尾（2026-12-09）**: 补清 DxgiCapture 剩余未使用成员 `m_cursorShapeBuf` / `m_drawPosX` / `m_drawPosY` / `m_hasDrawPos`（最后一个仅在 `ReleaseCursorPipeline` 中被赋值、从未读取）。
 
 ### A10. 横竖屏简化（配合 D6）
 
@@ -157,7 +158,7 @@
 | 完整手写笔 | ~~Android 端按 `toolType` 采集产生 `STYLUS_EVENT`~~ **取消（D7）** | - |
 | 码率自适应闭环 | ✅ **已完成（2026-11-30）**。基于 `VIDEO_STATS` 丢帧/队列深度阶梯降码率、连续 3 周期健康后回升至 `baseBitrateBps_`。**v0.3.1 修复自激振荡**：变更后静默期（降 20s / 升 15s）、连续 2 周期拥塞才下调、下调后 60s 内禁止回升、低于目标 70% 持续 60s 输出一次告警 | A6 |
 | AV1 编码 | 更低带宽（需平板 AV1 硬解，握手已上报 supportsAV1） | 无 |
-| 平板端设置 UI | ✅ **已完成（2026-11-30）**。新增原生设置弹窗：流参数/解码延迟展示、10–80 Mbps 动态切码率（`BITRATE_ADAPT`）、手动请求 IDR 与断开 | 无 |
+| 平板端设置 UI | ✅ **已完成（2026-11-30）**。新增原生设置弹窗：流参数/解码延迟展示、10–80 Mbps 动态切码率（`BITRATE_ADAPT`）、手动请求 IDR 与断开。**v0.3.2（2026-12-09）细化**：区分显示"目标码率 / 当前生效码率"（生效值仍由 `CONFIG_VIDEO` 同步，目标值本地记录，零协议改动）；下拉默认选中目标值；`HANDSHAKE_REQUEST.maxBitrate` 改传 PC 当前目标码率，使重连后目标不被启动参数冲掉 | 无 |
 | 多设备支持 | ✅ **已完成（2026-11-30）**。`SessionOptions`/`main.cpp --serial` 及 `start.ps1`/`stop.ps1 -Serial` 全链路打通 | 无 |
 
 ---
