@@ -623,6 +623,18 @@ bool AdbBridge::addReverse(uint16_t port, std::string* error) {
 
     CommandResult result;
     if (!runCommand(adbPath_, args, kDefaultCommandTimeoutMs, &result)) {
+        // adb 客户端在 daemon 冷启动时不等待就绪, reverse 会直接以退出码 1 失败
+        // (实测 kill adb 后每次重试都是这个原因, 与 adb.log 无关)。start-server 会
+        // 阻塞到 daemon 可用, 故失败后先拉起 daemon 再重试一次。
+        CommandResult serverResult;
+        if (runCommand(adbPath_, {L"start-server"}, kDefaultCommandTimeoutMs, &serverResult)) {
+            CommandResult retry;
+            if (runCommand(adbPath_, args, kDefaultCommandTimeoutMs, &retry)) {
+                logLine("reverse 映射已建立 (daemon 拉起后重试): tcp:" + std::to_string(port));
+                return true;
+            }
+            result = retry;
+        }
         if (error != nullptr) {
             *error = "建立 reverse 映射 tcp:" + std::to_string(port) + " 失败: " +
                      (result.error.empty() ? std::string("未知错误") : result.error);
