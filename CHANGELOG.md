@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.3.4] - 2026-12-10
+
+### Fixes
+- **Runtime Reconnect Recovery**: `AdbBridge::addReverse` now runs `adb start-server` (which blocks until the daemon is ready) and retries `adb reverse` once when the first attempt fails. The adb client does not wait for a cold-started daemon, so `adb reverse` returned exit code 1 on every retry after `adb.exe` was killed. Reconnect now succeeds on the first attempt in about 8 seconds, down from 19 attempts / 78–189 seconds that required manual intervention. The normal path is unaffected (no extra command when the first `adb reverse` succeeds), no files are deleted, and `setup` / `teardown` / reconnect timing are unchanged.
+
 ## [v0.3.3] - 2026-12-10
 
 ### Improvements
