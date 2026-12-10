@@ -44,6 +44,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 
 #include "protocol_codec.h"
 
@@ -72,6 +73,16 @@ void logLine(const std::string& text) {
     ::OutputDebugStringA("[uss::tcp] ");
     ::OutputDebugStringA(text.c_str());
     ::OutputDebugStringA("\n");
+}
+
+// 断线重连是唯一需要事后定位的路径, 而 OutputDebugStringA 在用户现场看不到,
+// 故重连关键事件额外写 stdout (进 dist/uss_app.log), 格式对齐 session.cpp。
+void logStdout(const char* level, const std::string& text) {
+    SYSTEMTIME st{};
+    ::GetLocalTime(&st);
+    std::printf("[%02u:%02u:%02u.%03u] %s %s\n", st.wHour, st.wMinute, st.wSecond,
+                st.wMilliseconds, level, text.c_str());
+    std::fflush(stdout);
 }
 
 // WSA 错误码 -> "错误码 N (中文说明)"
@@ -730,20 +741,30 @@ void TcpTransport::workerLoop() {
         // ---- 断线重连: 重新 adb reverse + 重新 accept (监听 socket 一直持有) ----
         setState(State::Reconnecting, "session lost");
         logLine("会话断开, 开始自动重连");
+        logStdout("[警告]", "会话断开, 开始自动重连");
         bool reconnected = false;
+        int attempt = 0;
         while (!stop_.load()) {
             waitInterval();
             if (stop_.load()) {
                 break;
             }
             std::string error;
+            ++attempt;
             if (openSession(&error)) {
                 setState(State::Connected, "reconnected");
                 logLine("重连成功");
+                logStdout("[信息]",
+                          "重连成功 (第 " + std::to_string(attempt) + " 次尝试)");
                 reconnected = true;
                 break;
             }
             logLine("重连失败: " + error);
+            // 重试间隔 1s, 只在首次与每 10 次写 stdout, 避免刷屏
+            if (attempt == 1 || attempt % 10 == 0) {
+                logStdout("[警告]",
+                          "重连失败 (第 " + std::to_string(attempt) + " 次): " + error);
+            }
         }
         if (!reconnected) {
             break;

@@ -160,6 +160,7 @@
 | AV1 编码 | 更低带宽（需平板 AV1 硬解，握手已上报 supportsAV1） | 无 |
 | 平板端设置 UI | ✅ **已完成（2026-11-30）**。新增原生设置弹窗：流参数/解码延迟展示、10–80 Mbps 动态切码率（`BITRATE_ADAPT`）、手动请求 IDR 与断开。**v0.3.2（2026-12-09）细化**：区分显示"目标码率 / 当前生效码率"（生效值仍由 `CONFIG_VIDEO` 同步，目标值本地记录，零协议改动）；下拉默认选中目标值；`HANDSHAKE_REQUEST.maxBitrate` 改传 PC 当前目标码率，使重连后目标不被启动参数冲掉 | 无 |
 | 多设备支持 | ✅ **已完成（2026-11-30）**。`SessionOptions`/`main.cpp --serial` 及 `start.ps1`/`stop.ps1 -Serial` 全链路打通 | 无 |
+| 重连可观测性 | ✅ **已完成（2026-12-10）**。断线重连关键事件（开始重连 / 失败原因含退出码与 adb stderr / 重连成功 + 尝试次数）额外写 stdout 进 `dist/uss_app.log`；原 `logLine` 走 `OutputDebugStringA`，用户现场不可见，导致稳定性体检 4a 无法从日志定位。失败日志限频（首次 + 每 10 次）避免刷屏；不改动重连逻辑。**验收**：注入 adb kill 后日志完整给出"开始重连 → 失败原因 → 第 19 次成功"时间线，150s 内仅 3 行未刷屏；10 分钟采样 P50 46.2ms（最大 52）/ P95 62.3ms（最大 69）、超限 0/124、丢帧 0、队列 ≤2、零 ERROR/WARN、内存 -22.7%。**附带定位到 4a 根因**：`%TEMP%\adb.log` Permission denied 导致 adb daemon 无法启动，`adb reverse` 每次返回退出码 1（start.ps1 的自愈只覆盖启动期，运行期重连没有） | 稳定性体检 4a FAIL |
 
 ---
 
