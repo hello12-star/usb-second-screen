@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.3.3] - 2026-12-10
+
+### Improvements
+- **Reconnect Observability**: Disconnect/reconnect events (reconnect start, failure reason including exit code and adb stderr, success with attempt count) are now also written to stdout so they land in `dist/uss_app.log`. Previously they only went to `OutputDebugStringA`, which is invisible on a user machine, so a failed reconnect could not be diagnosed from the log. Failure lines are rate-limited (first attempt plus every 10th) to avoid flooding during the 1 s retry loop. No reconnect logic, timing, or state machine was changed.
+
+### Notes
+- A stability audit used the new logging to locate the root cause of the reconnect timeout seen when `adb.exe` is killed: `%TEMP%\adb.log` cannot be opened (Permission denied), so the adb daemon fails to start and every `adb reverse` returns exit code 1. The existing self-healing in `tools/start.ps1` only covers startup, not runtime reconnects.
+
 ## [v0.3.2] - 2026-12-09
 
 ### Fixes
