@@ -42,6 +42,7 @@ class MainActivity : Activity() {
 
     private lateinit var videoSurface: VideoSurfaceView
     private lateinit var cursorOverlay: CursorOverlayView
+    private lateinit var fpsOverlay: com.usbsecondscreen.display.FpsOverlayView
     private lateinit var statusBar: View
     private lateinit var statusText: TextView
     private lateinit var startButton: Button
@@ -57,6 +58,8 @@ class MainActivity : Activity() {
             service = screenService
             // 绑定显示层: Surface 创建/销毁/旋转 → 解码器与协议层 (含 FLAG_KEEP_SCREEN_ON)
             screenService.attachDisplay(videoSurface)
+            // 实时帧率角标 (v0.4): 开关状态在服务侧持久化
+            screenService.attachFpsOverlay(fpsOverlay)
             // 指针叠加层: 已停用。
             // 原因: PC 端现在把鼠标指针直接合成进视频帧 (与画面严格同帧),
             // 若这里再画一层, 会出现两个不同大小/位置的光标, 且因刷新时机不同而闪烁。
@@ -104,6 +107,7 @@ class MainActivity : Activity() {
 
         videoSurface = findViewById(R.id.videoSurface)
         cursorOverlay = findViewById(R.id.cursorOverlay)
+        fpsOverlay = findViewById(R.id.fpsOverlay)
         statusBar = findViewById(R.id.statusBar)
         statusText = findViewById(R.id.tvStatus)
         startButton = findViewById(R.id.btnStart)
@@ -245,6 +249,14 @@ class MainActivity : Activity() {
             setSelection(bpsIdx)
         }
 
+        // 实时帧率角标开关 (v0.4): 状态在服务侧 SharedPreferences 持久化
+        val fpsEnabledInitial = svc?.isFpsOverlayEnabled() ?: true
+        val fpsSwitch = android.widget.Switch(this).apply {
+            text = "显示实时帧率角标"
+            textSize = 13f
+            isChecked = fpsEnabledInitial
+        }
+
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, 0)
@@ -265,6 +277,10 @@ class MainActivity : Activity() {
                 textSize = 11f
                 setPadding(0, gap, 0, 0)
             })
+            addView(fpsSwitch, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = gap })
         }
 
         AlertDialog.Builder(this)
@@ -279,6 +295,9 @@ class MainActivity : Activity() {
                             "已请求目标码率 ${selectedBps / 1_000_000} Mbps (PC 端将自适应逼近)",
                             Toast.LENGTH_SHORT
                         ).show()
+                    }
+                    if (fpsSwitch.isChecked != fpsEnabledInitial) {
+                        svc.setFpsOverlayEnabled(fpsSwitch.isChecked)
                     }
                 }
             }

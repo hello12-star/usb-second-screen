@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Binder
@@ -40,7 +41,17 @@ data class StreamInfo(
     val currentBitrateBps: Int,
     val fps: Int,
     val summary: String
-)
+) {
+    /** 实测渲染帧率 (角标用): -1 = 尚无数据 */
+    val measuredFps: Int get() = measuredFpsRef
+
+    companion object {
+        // 由 ScreenService 的帧率统计回调更新 (Volatile 语义由 @Volatile 字段保证)
+        @Volatile
+        @JvmField
+        internal var measuredFpsRef: Int = -1
+    }
+}
 
 /**
  * USB Second Screen - 前台服务 (foregroundServiceType=connectedDevice)。
@@ -123,6 +134,14 @@ class ScreenService : Service() {
 
     /** 鼠标指针叠加层 (由 CURSOR_POS 消息驱动) */
     private var cursorOverlay: CursorOverlayView? = null
+
+    /** 实时帧率角标 (v0.4, 由 MainActivity 绑定; 解码线程回调驱动) */
+    private var fpsOverlay: com.usbsecondscreen.display.FpsOverlayView? = null
+
+    /** 偏好存储 (角标开关等) */
+    private val prefs by lazy {
+        getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    }
 
     /** Windows 下发的视频配置 (CONFIG_VIDEO / HANDSHAKE_REQUEST) */
     @Volatile
@@ -225,6 +244,33 @@ class ScreenService : Service() {
         view.setVideoSize(videoWidth, videoHeight)
     }
 
+    /**
+     * 实时帧率角标 (v0.4): 由 MainActivity 绑定。
+     * enabled=false 时角标隐藏; 流断开时由 [updateFpsOverlayVisibility] 清空。
+     */
+    fun attachFpsOverlay(view: com.usbsecondscreen.display.FpsOverlayView) {
+        fpsOverlay = view
+        updateFpsOverlayVisibility()
+    }
+
+    /** 设置角标开关 (设置面板切换) */
+    fun setFpsOverlayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(PREF_FPS_OVERLAY, enabled).apply()
+        updateFpsOverlayVisibility()
+    }
+
+    fun isFpsOverlayEnabled(): Boolean = prefs.getBoolean(PREF_FPS_OVERLAY, true)
+
+    private fun updateFpsOverlayVisibility() {
+        val view = fpsOverlay ?: return
+        val streaming = state == State.STREAMING
+        view.visibility = if (isFpsOverlayEnabled() && streaming) View.VISIBLE else View.GONE
+        if (!streaming) {
+            view.onFpsUpdate(-1)
+            StreamInfo.measuredFpsRef = -1
+        }
+    }
+
     /** 解绑显示层 (Activity 销毁前调用) */
     fun detachDisplay() {
         displayView?.listener = null
@@ -268,10 +314,12 @@ class ScreenService : Service() {
         val p50Ms = decoder.renderDelayP50Us() / 1000.0
         val p95Ms = decoder.renderDelayP95Us() / 1000.0
         val summary = if (videoWidth > 0 && videoHeight > 0) {
+            val measured = StreamInfo.measuredFpsRef
+            val measuredStr = if (measured > 0) " (实测 $measured)" else ""
             String.format(
-                "%dx%d @ %d fps · %s\n目标码率 %.0f Mbps / 当前生效 %.0f Mbps\n" +
+                "%dx%d @ %d fps%s · %s\n目标码率 %.0f Mbps / 当前生效 %.0f Mbps\n" +
                     "解码延迟 P50: %.1f ms / P95: %.1f ms · 丢帧: %d",
-                videoWidth, videoHeight, videoFps, codecStr,
+                videoWidth, videoHeight, videoFps, measuredStr, codecStr,
                 targetBitrateBps / 1_000_000.0, videoBitrateBps / 1_000_000.0,
                 p50Ms, p95Ms, decoder.droppedFrameCount
             )
@@ -504,9 +552,28 @@ class ScreenService : Service() {
         // 丢帧统计: 低频输出 (每 600 帧约 10 秒), 仅用于异常排查,
         // 不参与任何业务逻辑。
         private var statTick = 0L
+
+        // 实时帧率统计 (v0.4): 1 秒滑窗计 rendered 帧数。
+        // 回调在解码线程, 计数原子更新; 角标 View 由 fpsOverlay 引用,
+        // 其内部 post 切主线程刷新。
+        private var fpsWindowStartMs = 0L
+        private var fpsWindowCount = 0
+
         override fun onFrameRendered(ptsUs: Long) {
             if (++statTick % 600L == 0L) {
                 decoder.logDropStats()
+            }
+            // fps 统计
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
+            fpsWindowCount++
+            val elapsed = now - fpsWindowStartMs
+            if (elapsed >= 1000) {
+                val fps = ((fpsWindowCount * 1000L + elapsed / 2) / elapsed).toInt()
+                StreamInfo.measuredFpsRef = fps
+                fpsOverlay?.onFpsUpdate(fps)
+                fpsWindowStartMs = now
+                fpsWindowCount = 0
             }
         }
 
@@ -733,7 +800,10 @@ class ScreenService : Service() {
 
     private fun postState(newState: State, message: String) {
         state = newState
-        mainHandler.post { stateListener?.onStateChanged(newState, message) }
+        mainHandler.post {
+            stateListener?.onStateChanged(newState, message)
+            updateFpsOverlayVisibility()
+        }
     }
 
     companion object {
@@ -745,6 +815,9 @@ class ScreenService : Service() {
 
         private const val CHANNEL_ID = "uss_screen"
         private const val NOTIFICATION_ID = 1
+
+        private const val PREF_NAME = "uss_prefs"
+        private const val PREF_FPS_OVERLAY = "fps_overlay_enabled"
 
         private const val REQ_PAUSE = 10
         private const val REQ_RESUME = 11

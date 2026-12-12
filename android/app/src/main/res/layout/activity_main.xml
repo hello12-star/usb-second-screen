@@ -80,4 +80,17 @@
         android:text="@string/btn_settings"
         android:textColor="@android:color/white"
         android:textSize="12sp" />
+
+    <!--
+        实时帧率角标 (v0.4): 右上角, 位于快捷设置按钮左侧。
+        由 ScreenService 解码线程回调驱动 (1s 滑窗), 设置面板可开关。
+    -->
+    <com.usbsecondscreen.display.FpsOverlayView
+        android:id="@+id/fpsOverlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="16dp"
+        android:layout_marginEnd="70dp"
+        android:visibility="gone" />
 </FrameLayout>
