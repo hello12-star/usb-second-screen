@@ -44,14 +44,14 @@ $form.Add_Paint({
     $elapsed = $script:sw.Elapsed.TotalSeconds
     $fps = if ($elapsed -gt 0) { $script:frame / $elapsed } else { 0 }
 
-    # 每帧整屏刷新一次纯色, 保证 DWM 必须重新合成
-    $c = [System.Drawing.Color]::FromArgb(
-        $script:rnd.Next(0,256), $script:rnd.Next(0,256), $script:rnd.Next(0,256))
-    $g.Clear($c)
+    # 整屏刷新为纯黑 (不刺眼; 黑色填充同样保证 DWM 重新合成)
+    $g.Clear([System.Drawing.Color]::Black)
 
-    # 画一个移动的方块
+    # 画一个移动的方块 (柔和青色, 避免高亮闪烁)
     $x = [int](($elapsed * 300) % 1000)
-    $g.FillRectangle([System.Drawing.Brushes]::White, $x, 300, 150, 150)
+    $softBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(255, 80, 160, 160))
+    $g.FillRectangle($softBrush, $x, 300, 150, 150)
+    $softBrush.Dispose()
 
     # Draw the fps text (font is created once outside the handler)
     $g.DrawString(("FRAME {0}`n{1:F1} paint/s" -f $script:frame, $fps), $script:font,
