@@ -9,7 +9,7 @@
 #include "encoder.h"
 
 #include "nvenc_encoder.h"
-#include "qsv_backend.h"
+#include "vpl_backend.h"
 
 #include <cstdio>
 
@@ -62,11 +62,11 @@ CreateResult CreateEncoder(Backend choice, const EncoderConfig& config, ID3D11De
     auto tryQsv = [&]() -> bool {
         // QSV 后端 (阶段一后续提交): 先探测硬件编码 MFT 是否存在
         std::string probeError;
-        if (!QsvBackend::IsRuntimeAvailable(&probeError)) {
+        if (!VplBackend::IsRuntimeAvailable(&probeError)) {
             result.failReason = "QSV 不可用: " + probeError;
             return false;
         }
-        auto enc = std::make_unique<QsvBackend>();
+        auto enc = std::make_unique<VplBackend>();
         if (!enc->Initialize(config, device)) {
             result.failReason =
                 std::string("QSV 编码器初始化失败: ") + enc->GetLastErrorText();

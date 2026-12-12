@@ -195,7 +195,7 @@ CreateResult CreateEncoder(Backend choice, const EncoderConfig& cfg, ID3D11Devic
 - **VDD 安装探测**：`pnputil /enum-drivers` 可定位 VDD（本机 `oem25.inf` / `mttvdd.inf` / MikeTheTech / SignPath 签名）。**未执行安装命令**，用户已装驱动未动；`pnputil /add-driver <inf> /install` 路径可行但未实测。
 - **附带实测结论**：2800×2000@90fps 超出 OPPO Pad 3 解码上限（压力下 20s 丢帧 871、码率被自适应压至 10Mbps 仍拥塞）；60fps 为该分辨率甜点。PC 侧编码本身可达 84.5fps，瓶颈在平板解码端。
 
-### 阶段一（2026-12-12）— 进行中：接口抽象完成，QSV 后端未打通
+### 阶段一（2026-12-12）— 大部分完成：接口抽象 + NVENC 回归通过 + Intel 核显后端真机打通
 
 **已完成（构建 0 error / 4 warning，基线无新增）：**
 
@@ -203,33 +203,45 @@ CreateResult CreateEncoder(Backend choice, const EncoderConfig& cfg, ID3D11Devic
 - NVENC 迁移：`NvencEncoder` → `NvencBackend : public IEncoder`；`NvencConfig.presetLevel` → `EncoderConfig.qualityLevel`；`NvencCodec` → `protocol::VideoCodec`。
 - `session.h` 成员改 `std::unique_ptr<IEncoder> encoder_`；`main.cpp` 新增 `--encoder auto|nvenc|qsv`；`uss_bench.cpp` 同步改名。
 - **与 §2.1 草图的差异**（以代码为准）：接口用 `GetLastErrorText()` 提供错误文本，**没有** `ReconfigureBitrate()`（D8 已定走重建路径）；`CreateResult.backendName` 是 `const char*`。
-- `DxgiCapture::CreateDevice` 新增 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` 标志（NVENC 路径同样经过此处，见下方回归项）。
+- `DxgiCapture::CreateDevice` 新增 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` 标志。
 
-**QSV 后端现状（`qsv_backend.cpp`，能编译，初始化在最后一步失败）：**
+**NVENC 真机回归：✅ 通过（2026-12-12）。** 2800×2000@60fps 采样（约 5 分钟有效窗口）：端到端 P50 53ms / P95 66ms（基线 45-52/61-71，噪声内），PC 段 P50 7.5ms，丢帧 0、队列 ≤2、零告警。重构无退化。
 
-| 步骤 | 状态 |
+#### Intel 核显后端：路线变更 MFT → oneVPL（决策记录，勿重走弯路）
+
+**MFT 路线（原计划，已放弃）**：按 §2.2 实现 `qsv_backend.cpp`（异步 MFT 事件驱动 + 系统内存输入），初始化推进到 `ICodecAPI` 配置全部成功后，仍在 `IClassFactory::CreateInstance` 内部失败（`E_FAIL 0x80004005`）。用 11 个独立探针逐层隔离后确认：
+
+- 失败点在 Intel MFT DLL 构造期内部自检，与我们的代码/COM 模式/MFStartup 方式/驱动版本均无关（驱动 31.0.101.4034 → 32.0.101.7095 升级 + 重启后行为不变）
+- 交叉调查（多探针 + FFmpeg 对照 + oneVPL 直测）共同指向：**MFT 构造依赖本机缺失的 Intel Media Session Service**（`sc query igfxMSM` 不存在），属 MF 适配层问题
+- **显示器输出模式是隐性强变量**：混合输出模式下 Intel 媒体栈行为异常；切**纯核显输出**后问题消失（用户发现的关键线索）
+
+**oneVPL 路线（现行，`vpl_backend.cpp/.h`，已真机打通）**：改用 Intel oneVPL 接口直接编码（FFmpeg hevc_qsv 同款），`libvpl.dll` 为 Win11 自带系统组件，运行时 LoadLibrary 无新链接依赖。头文件 `third_party/onevpl/api/vpl/`（官方仓库 sparse checkout，MIT）。
+
+实现要点（全部经探针最小验证后落地，探针存档 `dist/explore/vpl/`）：
+
+| 环节 | 结论 |
 |---|---|
-| 枚举 Intel H.265/H.264 编码 MFT | ✅ 通过。必须用输出类型过滤（HEVC/H264），否则会选中 VP9 编码器 |
-| 异步 MFT 解锁 | ✅ 通过。方式是属性包设 `MF_TRANSFORM_ASYNC_UNLOCK=TRUE`（**不是**接口方法 `UnlockAsync`，该方法不存在） |
-| MediaType 协商 | ✅ 通过。**必须先 `SetOutputType` 再 `SetInputType`**（异步编码 MFT 约定） |
-| `ICodecAPI`（CBR/码率/缓冲/低延迟/GOP） | ✅ 通过（GUID 修正后告警全部消失） |
-| `MFT_MESSAGE_SET_D3D_MANAGER` | ❌ `E_INVALIDARG`。**该 MFT 未声明 `MF_SA_D3D_AWARE`（属性不存在）**，只接受系统内存输入。GPU 直通路径在本机 MFT 上走不通 |
-| `MFT_MESSAGE_NOTIFY_BEGIN_STREAMING` | ❌ `E_FAIL`。**当前卡点** |
-| 输入表面池 / Encode / Flush | ⚠️ 未验证（按 D3D 表面写的，需改为系统内存 NV12 缓冲） |
+| 会话 | `MFX_IMPL_HARDWARE` 过滤 → 选中 `mfx-gen` runtime（API 2.15） |
+| 设备绑定 | `MFXVideoCORE_SetHandle(MFX_HANDLE_D3D11_DEVICE, 采集设备)`；上下文需 `ID3D10Multithread::SetMultithreadProtected(TRUE)` |
+| 输入 | **内部分配模型**（oneVPL 2.x 正道）：`MFXMemory_GetSurfaceForEncode` → `FrameInterface->GetNativeHandle` 得 `ID3D11Texture2D`（`MFX_RESOURCE_DX11_TEXTURE`）。**mfx-gen 编码器不调用外部 `mfxFrameAllocator`**，勿走 legacy SetFrameAllocator |
+| BGRA→NV12 | D3D11 VideoProcessor。陷阱：①`CreateVideoProcessorEnumerator` 必须给 `D3D11_VIDEO_PROCESSOR_CONTENT_DESC`（NULL → E_INVALIDARG）；②BGRA 纹理须 `MipLevels=1` + `BIND_RENDER_TARGET`；③编码器内部表面无 RT bind，VP 输出到独立中转纹理后 `CopyResource` 进编码器表面（GPU 拷贝，零 CPU 参与） |
+| 强制 IDR | `mfxEncodeCtrl.FrameType = I\|IDR\|REF` |
+| 忙等 | `MFX_WRN_DEVICE_BUSY` 需 `Sleep(1)` 重试同一表面 |
+| 序列头 | oneVPL 无独立序列头查询接口，`GetConfigPacket` 返回 false 走会话层既有兜底（首帧 IDR 自带 VPS/SPS/PPS；日志"未能取得编码器配置数据"警告属设计内行为） |
 
-**下一步方向（有依据，未实现验证）：** Intel 编码 MFT 是异步 MFT，不应向其发 `NOTIFY_BEGIN_STREAMING` 等同步流消息，而应通过 `IMFMediaEventGenerator` 订阅 `METransformNeedInput` / `METransformHaveOutput` 事件驱动编解码。同时输入路径需改为：D3D11 VideoProcessor BGRA→NV12 → 拷到 staging 纹理 → CPU 读出 → 写入 MFT 分配的系统内存缓冲。
+**真机验证（2026-12-12，纯核显输出模式，OPPO Pad 3 有线投屏）**：
 
-**踩过的坑（勿重复）：**
+- 2800×2000@60fps H.265 40Mbps CBR，约 5 分钟有效窗口：累计 10946 帧，**编码失败 0**，丢帧 2，队列 ≤1，55-57fps
+- PC 段 P50 18.3ms / P95 23.2ms（NVENC 基线 7.5ms，差距主要来自 GOP=30 的 IDR 密度 + gen runtime CBR 实现）；端到端 P50 61ms / P95 86ms
+- 期间 9 次 USB 断线全部第 1 次重连成功，编码器重建正常
+- **产品逻辑（用户拍板）**：双卡机器 `auto` 走 NVENC；纯核显笔记本走 VPL（单卡直连无跨卡拷贝）；双卡机器强制 `--encoder qsv` 时 `SetHandle` 报 `MFX_ERR_INVALID_HANDLE`，错误信息引导改用 auto/nvenc，**不实现跨卡拷贝**（实测跨卡 staging 路径 PC 段 ~23ms，超 10ms 门槛且非目标场景）
 
-1. **`CODECAPI_*` GUID 曾被凭记忆写错**（MinGW 8.1 的 `codecapi.h` 缺编码侧定义），导致 `ICodecAPI` 全部 `E_NOTIMPL`，一度被误判为「MFT 不支持这些设置」。正确值取自上游 mingw-w64 `codecapi.h`，已订正。**同类常量没有可靠来源时必须查证，不得凭记忆填写。**
-2. `kRateControlCBR` 曾误写为 `3`（实为 LowDelayVBR），正确值是 `0`。
-3. VBV 缓冲的键名是 `CODECAPI_AVEncCommonBufferSize`，不存在 `...VBVBufferInBytes`。
-4. MinGW 8.1 导入库缺 `IID_ID3D11Multithread`，已在 .cpp 内 `__declspec(selectany)` 定义（值取自本机 `d3d11_4.h`）。
-5. `<evr.h>` 会触发 COM 布局未验证警告，不要包含；建 sample 用 `MFCreateDXGISurfaceBuffer`（`mfapi.h`）。
-6. `MFT_ENUM_FLAG` / `MFTEnumEx` 受 `WINVER >= 0x0601` 门控，宏必须定义在所有 include 之前。
-7. `ICodecAPI` 的接口在 `<icodecapi.h>`，IID 需链接 `strmiids`。
+**核显路线实现期踩的坑（勿重复）：**
 
-**回归验证状态：**
+1. `fsRaw->Info` 被 `{}` 清零 → `EncodeFrameAsync(-15 INVALID_VIDEO_PARAM)`。`GetSurfaceForEncode` 预填的 Info 不可覆盖，只能补时间戳字段。
+2. bitstream 缓冲整数除法 `40*2/60=1` → 1MB 缓冲，IDR 帧超限 `-5 NOT_ENOUGH_BUFFER`。按单帧均码率×4+余量分配。
+3. `libvpl.dll` dispatcher 正确顺序：`MFXLoad → MFXCreateConfig → SetConfigFilterProperty → MFXCreateSession`。绕过 Loader 直接调 `libmfxhw64.dll` 的 `MFXInit` 是未定义用法（进程崩溃而非错误码），不能作为"栈坏了"的证据。
+4. 双卡机器上 `SetHandle(采集设备)` 失败是因为采集设备在 N 卡适配器上——预期行为而非 bug（见上产品逻辑）。
+5. `EncodeFrameAsync+SyncOperation` 逐帧同步（AsyncDepth=1）与 NVENC 低延迟路径语义一致。
 
-- NVENC 路径在本次重构后**尚未做真机回归**（仅编译通过 + `--list-monitors` 正常）。需按既有 10 分钟稳定性采样口径验证不退化。
-- `--encoder qsv` 在当前状态下会初始化失败并给出可读错误；`auto` 模式因 NVENC 优先不受影响。
+**遗留观察项**：GOP=30 下核显 IDR 密度高（每 5s 约 8-10 个 IDR），PC 段可再优化（对齐 NVENC GOP 策略或加大 GopPicSize）；VPS/SPS/PPS 警告每会话打印 2 次，可降噪。

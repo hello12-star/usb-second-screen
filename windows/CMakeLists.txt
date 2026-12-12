@@ -55,8 +55,8 @@ if(USS_ENABLE_NVENC)
     list(APPEND USS_SOURCES
         encoder/nvenc_encoder.cpp
         encoder/nvenc_encoder.h
-        encoder/qsv_backend.cpp
-        encoder/qsv_backend.h
+        encoder/vpl_backend.cpp
+        encoder/vpl_backend.h
     )
     list(APPEND USS_HEADERS_PUBLIC encoder/nvenc_encoder.h)
 endif()
@@ -76,6 +76,9 @@ target_include_directories(uss_codec
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/../protocol
+    PRIVATE
+        # oneVPL 官方头文件 (vpl_backend.h 转发引用, MIT, 随工程分发; 取自 oneVPL 仓库 api/vpl)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/onevpl-headers
 )
 
 target_compile_definitions(uss_codec

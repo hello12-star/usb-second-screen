@@ -7,7 +7,12 @@ This project incorporates or relies upon the following third-party components:
    - Source:   https://github.com/FFmpeg/nv-codec-headers
    - License:  MIT License
 
-2. Virtual-Display-Driver (VDD)
+2. oneVPL API headers (Intel)
+   - Location: third_party/onevpl-headers/vpl/*.h
+   - Source:   https://github.com/oneapi-src/oneVPL (api/vpl)
+   - License:  MIT License
+
+3. Virtual-Display-Driver (VDD)
    - Usage:    External virtual display driver required at runtime (not bundled in this repository)
    - Source:   https://github.com/VirtualDrivers/Virtual-Display-Driver
    - License:  MIT License
