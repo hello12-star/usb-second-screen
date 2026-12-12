@@ -744,12 +744,14 @@ HRESULT DxgiCapture::LocateTargetOutput(const std::wstring& outputName,
 HRESULT DxgiCapture::CreateDevice()
 {
     // Desktop Duplication 要求 D3D11 设备创建在输出所在的适配器上
+    // VIDEO_SUPPORT (v0.4): QSV 后端的 MFT 经 MF D3D manager 绑定本设备,
+    // 无此标志时 ResetDevice/SET_D3D_MANAGER 返回 E_INVALIDARG
     D3D_FEATURE_LEVEL obtained = D3D_FEATURE_LEVEL_10_0;
     HRESULT hr = ::D3D11CreateDevice(
         m_adapter.Get(),
         D3D_DRIVER_TYPE_UNKNOWN,      // 指定适配器时必须用 UNKNOWN
         nullptr,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
         kFeatureLevels,
         static_cast<UINT>(ARRAYSIZE(kFeatureLevels)),
         D3D11_SDK_VERSION,
@@ -763,7 +765,7 @@ HRESULT DxgiCapture::CreateDevice()
             m_adapter.Get(),
             D3D_DRIVER_TYPE_UNKNOWN,
             nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
             kFeatureLevels + 1,
             static_cast<UINT>(ARRAYSIZE(kFeatureLevels) - 1),
             D3D11_SDK_VERSION,

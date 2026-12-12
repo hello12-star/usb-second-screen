@@ -55,9 +55,18 @@ if(USS_ENABLE_NVENC)
     list(APPEND USS_SOURCES
         encoder/nvenc_encoder.cpp
         encoder/nvenc_encoder.h
+        encoder/qsv_backend.cpp
+        encoder/qsv_backend.h
     )
     list(APPEND USS_HEADERS_PUBLIC encoder/nvenc_encoder.h)
 endif()
+
+# 编码器抽象与工厂 (v0.4 阶段一): 始终编译 (QSV 探测不依赖 NVENC 头)
+list(APPEND USS_SOURCES
+    encoder/encoder.cpp
+    encoder/encoder.h
+)
+list(APPEND USS_HEADERS_PUBLIC encoder/encoder.h)
 
 list(APPEND USS_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../protocol/uss_protocol.h)
 
@@ -83,6 +92,10 @@ target_link_libraries(uss_codec
         dxgi
         dxguid
         d3dcompiler
+        mfplat      # QSV 后端 (Media Foundation MFT 编码, v0.4)
+        mfuuid      # MF GUID 常量
+        strmiids    # IID_ICodecAPI 等 DirectShow/MF IID 常量
+        ole32       # COM (MFTEnumEx / CoInitializeEx)
 )
 
 if(USS_ENABLE_NVENC)

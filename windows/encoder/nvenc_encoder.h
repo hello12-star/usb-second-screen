@@ -58,65 +58,41 @@
 #undef KEY_EVENT
 #endif
 
+// 抽象接口 (v0.4 阶段一): NvencBackend 是 IEncoder 的 NVIDIA 实现
+#include "encoder.h"
+
 namespace uss {
 namespace encoder {
 
 using Microsoft::WRL::ComPtr;
 
-// 编码格式 (对应协议 uss::protocol::VideoCodec)
-enum class NvencCodec : uint8_t {
-    H265 = 0x01,  // NV_ENC_CODEC_HEVC_GUID
-    H264 = 0x00,  // NV_ENC_CODEC_H264_GUID
-};
-
-// 编码配置
-struct NvencConfig {
-    uint32_t width = 0;
-    uint32_t height = 0;
-    uint32_t fpsNum = 60;
-    uint32_t fpsDen = 1;
-    uint32_t bitrateBps = 8000000;   // CBR 目标码率 (bps)
-    uint32_t gopLength = 120;        // IDR 间隔 (帧数)
-    uint32_t presetLevel = 2;        // 1..4 -> NV_ENC_PRESET_P1..P4 (1 最快, 4 最清晰)
-    NvencCodec codec = NvencCodec::H265;
-    uint32_t vbvFrameCount = 2;      // VBV 缓冲 = N 帧
-};
-
-// 编码输出包 (Annex-B 码流, 可直接放入协议 VideoFrameHeader.payload)
-struct EncodedPacket {
-    std::vector<uint8_t> data;   // Annex-B H.265/H.264 数据
-    uint64_t ptsUs = 0;          // 微秒时间戳 (与协议一致)
-    uint8_t flags = 0;           // uss::protocol::FrameFlag
-    bool keyFrame = false;       // IDR/I 帧
-};
-
-class NvencEncoder {
+class NvencBackend : public IEncoder {
 public:
-    NvencEncoder();
-    ~NvencEncoder();
+    NvencBackend();
+    ~NvencBackend();
 
-    NvencEncoder(const NvencEncoder&) = delete;
-    NvencEncoder& operator=(const NvencEncoder&) = delete;
+    NvencBackend(const NvencBackend&) = delete;
+    NvencBackend& operator=(const NvencBackend&) = delete;
 
     // 初始化: 加载 DLL -> 打开编码会话 -> 配置并初始化编码器 -> 创建输入/输出缓冲
     // device: DXGI 采集创建的 D3D11 设备 (同 GPU)
-    bool Initialize(const NvencConfig& config, ID3D11Device* device);
+    bool Initialize(const EncoderConfig& config, ID3D11Device* device) override;
 
     // 编码一帧: 将采集纹理拷入编码输入纹理后送入 NVENC, 同步取回一包码流
     // forceIdr: 强制关键帧 (对应协议 REQUEST_IDR)
     // 返回 false 表示会话状态已不可靠, 应 Destroy() 后重新 Initialize()
-    bool Encode(ID3D11Texture2D* input, uint64_t ptsUs, bool forceIdr, EncodedPacket& out);
+    bool Encode(ID3D11Texture2D* input, uint64_t ptsUs, bool forceIdr, EncodedPacket& out) override;
 
     // 冲刷编码器: 输出队列中剩余码流, 末包带 END_OF_STREAM 标志
-    bool Flush(std::vector<EncodedPacket>& tailPackets);
+    bool Flush(std::vector<EncodedPacket>& tailPackets) override;
 
     // 取 VPS/SPS/PPS 配置数据 (flags = CONFIG_FRAME), 初始化后即可取得
-    bool GetConfigPacket(EncodedPacket& out) const;
+    bool GetConfigPacket(EncodedPacket& out) const override;
 
     // 释放编码会话与所有缓冲 (幂等)
-    void Destroy();
+    void Destroy() override;
 
-    bool IsInitialized() const;
+    bool IsInitialized() const override;
 
     // 最近一次 NVENC 调用的状态码 (NV_ENC_SUCCESS = 成功)
     NVENCSTATUS GetLastStatus() const;
@@ -151,7 +127,7 @@ private:
     ComPtr<ID3D11DeviceContext> m_context;
     ComPtr<ID3D11Texture2D> m_inputTexture;
 
-    NvencConfig m_config;
+    EncoderConfig m_config;
     uint32_t m_fpsNum = 60;
     uint32_t m_fpsDen = 1;
 

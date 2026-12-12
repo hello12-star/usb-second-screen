@@ -15,6 +15,7 @@
  */
 
 #include "session.h"
+#include "../encoder/nvenc_encoder.h"   // NvencBackend::IsRuntimeAvailable (提前探测)
 
 #include <atomic>
 #include <cstdio>
@@ -70,7 +71,8 @@ void PrintUsage() {
         "  --fps <n>                目标帧率, 1..480 (默认 60)\n"
         "  --bitrate <bps>          目标码率, 如 8000000 / 8000k / 8m (默认 8000000)\n"
         "  --codec <auto|h265|h264> 编码格式偏好 (默认 auto)\n"
-        "  --preset <1..4>          NVENC 预设, 1 最快 ... 4 最清晰 (默认 2)\n"
+        "  --preset <1..4>          质量预设, 1 最快 ... 4 最清晰 (默认 2)\n"
+        "  --encoder <auto|nvenc|qsv> 编码后端 (默认 auto: 先 NVENC 后 QSV)\n"
         "  --gop <n>                IDR 间隔帧数 (默认 120)\n"
         "  -h, --help               显示本帮助\n"
         "\n"
@@ -316,6 +318,26 @@ int main(int argc, char** argv) {
             }
             continue;
         }
+        if (arg == L"--encoder") {
+            std::string value;
+            if (!nextValue(i, &value)) {
+                std::printf("错误: --encoder 缺少取值 (auto|nvenc|qsv)\n");
+                ::LocalFree(wargv);
+                return 1;
+            }
+            if (value == "auto") {
+                options.encoderBackend = uss::encoder::Backend::Auto;
+            } else if (value == "nvenc") {
+                options.encoderBackend = uss::encoder::Backend::Nvenc;
+            } else if (value == "qsv") {
+                options.encoderBackend = uss::encoder::Backend::Qsv;
+            } else {
+                std::printf("错误: --encoder 取值非法 (允许 auto|nvenc|qsv)\n");
+                ::LocalFree(wargv);
+                return 1;
+            }
+            continue;
+        }
         if (arg == L"--preset") {
             std::string value;
             if (!nextValue(i, &value) ||
@@ -377,13 +399,23 @@ int main(int argc, char** argv) {
                                                                             : "自动 (优先 H.265)"));
     uss::app::LogInfo("  编码预设: P%u, IDR 间隔: %u 帧", options.presetLevel,
                       options.gopLength);
+    uss::app::LogInfo("  编码后端: %s",
+                      options.encoderBackend == uss::encoder::Backend::Nvenc
+                          ? "NVENC (强制)"
+                          : (options.encoderBackend == uss::encoder::Backend::Qsv
+                                 ? "QSV (强制)"
+                                 : "AUTO (先 NVENC 后 QSV)"));
 
-    // NVENC 运行时可用性提前提示 (详细错误由会话初始化给出)
-    if (!uss::encoder::NvencEncoder::IsRuntimeAvailable()) {
-        uss::app::LogError("未检测到 NVENC 运行时 (NvEncodeAPI64.dll), 无法开始编码");
-        uss::app::LogError("请安装 NVIDIA 显卡驱动 (需要 GTX 10 系列及以上)");
-        ::LocalFree(wargv);
-        return 1;
+    // NVENC 运行时可用性提前提示 (仅 Auto/Nvenc 模式; 详细错误由会话初始化给出)
+    if (options.encoderBackend != uss::encoder::Backend::Qsv &&
+        !uss::encoder::NvencBackend::IsRuntimeAvailable()) {
+        if (options.encoderBackend == uss::encoder::Backend::Nvenc) {
+            uss::app::LogError("未检测到 NVENC 运行时 (NvEncodeAPI64.dll), 无法开始编码");
+            uss::app::LogError("请安装 NVIDIA 显卡驱动 (需要 GTX 10 系列及以上)");
+            ::LocalFree(wargv);
+            return 1;
+        }
+        uss::app::LogWarn("NVENC 不可用, 将尝试 QSV (Media Foundation) 后端");
     }
 
     ::LocalFree(wargv);

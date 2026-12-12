@@ -184,3 +184,52 @@ CreateResult CreateEncoder(Backend choice, const EncoderConfig& cfg, ID3D11Devic
 | D11 | 平板端实时帧率常驻角标，设置可开关 | 2026-12-12 |
 | D12 | 不兼容平板 → 报错提示 + H.264 回退 + 反馈邮箱 3155662422@qq.com | 2026-12-12 |
 | D13 | exe 不签名；APK 固定 release keystore；adb 保持调试定位 | 2026-12-12 |
+
+---
+
+## 10. 阶段实施记录（随开发回填，如实标注验证状态）
+
+### 阶段零（2026-12-12）— 已完成
+
+- **实时帧率角标**：`FpsOverlayView` + `ScreenService` 1s 滑窗统计 + 设置面板开关（`SharedPreferences` 持久化）。真机 OPPO Pad 3 验证通过（提交 `ff04c4f`）。
+- **VDD 安装探测**：`pnputil /enum-drivers` 可定位 VDD（本机 `oem25.inf` / `mttvdd.inf` / MikeTheTech / SignPath 签名）。**未执行安装命令**，用户已装驱动未动；`pnputil /add-driver <inf> /install` 路径可行但未实测。
+- **附带实测结论**：2800×2000@90fps 超出 OPPO Pad 3 解码上限（压力下 20s 丢帧 871、码率被自适应压至 10Mbps 仍拥塞）；60fps 为该分辨率甜点。PC 侧编码本身可达 84.5fps，瓶颈在平板解码端。
+
+### 阶段一（2026-12-12）— 进行中：接口抽象完成，QSV 后端未打通
+
+**已完成（构建 0 error / 4 warning，基线无新增）：**
+
+- `windows/encoder/encoder.h`：`IEncoder` 接口 + `EncoderConfig` / `EncodedPacket` + 工厂 `CreateEncoder(Backend, ...)`。
+- NVENC 迁移：`NvencEncoder` → `NvencBackend : public IEncoder`；`NvencConfig.presetLevel` → `EncoderConfig.qualityLevel`；`NvencCodec` → `protocol::VideoCodec`。
+- `session.h` 成员改 `std::unique_ptr<IEncoder> encoder_`；`main.cpp` 新增 `--encoder auto|nvenc|qsv`；`uss_bench.cpp` 同步改名。
+- **与 §2.1 草图的差异**（以代码为准）：接口用 `GetLastErrorText()` 提供错误文本，**没有** `ReconfigureBitrate()`（D8 已定走重建路径）；`CreateResult.backendName` 是 `const char*`。
+- `DxgiCapture::CreateDevice` 新增 `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` 标志（NVENC 路径同样经过此处，见下方回归项）。
+
+**QSV 后端现状（`qsv_backend.cpp`，能编译，初始化在最后一步失败）：**
+
+| 步骤 | 状态 |
+|---|---|
+| 枚举 Intel H.265/H.264 编码 MFT | ✅ 通过。必须用输出类型过滤（HEVC/H264），否则会选中 VP9 编码器 |
+| 异步 MFT 解锁 | ✅ 通过。方式是属性包设 `MF_TRANSFORM_ASYNC_UNLOCK=TRUE`（**不是**接口方法 `UnlockAsync`，该方法不存在） |
+| MediaType 协商 | ✅ 通过。**必须先 `SetOutputType` 再 `SetInputType`**（异步编码 MFT 约定） |
+| `ICodecAPI`（CBR/码率/缓冲/低延迟/GOP） | ✅ 通过（GUID 修正后告警全部消失） |
+| `MFT_MESSAGE_SET_D3D_MANAGER` | ❌ `E_INVALIDARG`。**该 MFT 未声明 `MF_SA_D3D_AWARE`（属性不存在）**，只接受系统内存输入。GPU 直通路径在本机 MFT 上走不通 |
+| `MFT_MESSAGE_NOTIFY_BEGIN_STREAMING` | ❌ `E_FAIL`。**当前卡点** |
+| 输入表面池 / Encode / Flush | ⚠️ 未验证（按 D3D 表面写的，需改为系统内存 NV12 缓冲） |
+
+**下一步方向（有依据，未实现验证）：** Intel 编码 MFT 是异步 MFT，不应向其发 `NOTIFY_BEGIN_STREAMING` 等同步流消息，而应通过 `IMFMediaEventGenerator` 订阅 `METransformNeedInput` / `METransformHaveOutput` 事件驱动编解码。同时输入路径需改为：D3D11 VideoProcessor BGRA→NV12 → 拷到 staging 纹理 → CPU 读出 → 写入 MFT 分配的系统内存缓冲。
+
+**踩过的坑（勿重复）：**
+
+1. **`CODECAPI_*` GUID 曾被凭记忆写错**（MinGW 8.1 的 `codecapi.h` 缺编码侧定义），导致 `ICodecAPI` 全部 `E_NOTIMPL`，一度被误判为「MFT 不支持这些设置」。正确值取自上游 mingw-w64 `codecapi.h`，已订正。**同类常量没有可靠来源时必须查证，不得凭记忆填写。**
+2. `kRateControlCBR` 曾误写为 `3`（实为 LowDelayVBR），正确值是 `0`。
+3. VBV 缓冲的键名是 `CODECAPI_AVEncCommonBufferSize`，不存在 `...VBVBufferInBytes`。
+4. MinGW 8.1 导入库缺 `IID_ID3D11Multithread`，已在 .cpp 内 `__declspec(selectany)` 定义（值取自本机 `d3d11_4.h`）。
+5. `<evr.h>` 会触发 COM 布局未验证警告，不要包含；建 sample 用 `MFCreateDXGISurfaceBuffer`（`mfapi.h`）。
+6. `MFT_ENUM_FLAG` / `MFTEnumEx` 受 `WINVER >= 0x0601` 门控，宏必须定义在所有 include 之前。
+7. `ICodecAPI` 的接口在 `<icodecapi.h>`，IID 需链接 `strmiids`。
+
+**回归验证状态：**
+
+- NVENC 路径在本次重构后**尚未做真机回归**（仅编译通过 + `--list-monitors` 正常）。需按既有 10 分钟稳定性采样口径验证不退化。
+- `--encoder qsv` 在当前状态下会初始化失败并给出可读错误；`auto` 模式因 NVENC 优先不受影响。

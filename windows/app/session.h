@@ -48,6 +48,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -55,7 +56,7 @@
 
 // 采集 / 编码 / 传输 / 输入模块 (相对路径包含, 不依赖 CMake include 目录设置)
 #include "../capture/dxgi_capture.h"
-#include "../encoder/nvenc_encoder.h"
+#include "../encoder/encoder.h"
 #include "../input/input_injector.h"
 #include "../transport/protocol_codec.h"
 
@@ -120,8 +121,10 @@ struct SessionOptions {
     //   GOP30 : 关键帧更密, 丢包/拖动窗口造成的残影最多持续 0.5 秒
     uint32_t bitrateBps = 40000000;   // CBR 目标码率 (bps)
     uint32_t gopLength = 30;          // IDR 间隔 (帧数)
-    uint32_t presetLevel = 1;         // NVENC 预设 1..4 (1 最快 ... 4 最清晰)
+    uint32_t presetLevel = 1;         // 质量预设 1..4 (NVENC->P1..P4; QSV->按能力映射)
     CodecPreference codec = CodecPreference::Auto;
+    // 编码后端选择 (v0.4): auto = 先 NVENC 后 QSV; nvenc/qsv 强制指定
+    encoder::Backend encoderBackend = encoder::Backend::Auto;
     // 把鼠标指针合成进视频帧。开启后光标与画面严格同帧, 不会出现
     // "叠加层与视频不同步"导致的闪烁/错位。
     bool cursorOverlay = true;
@@ -154,10 +157,6 @@ private:
     void onControlMessage(protocol::CtrlMsgType type, const uint8_t* data, uint16_t length);
     void onLinkState(TransportBackend::State state, const char* reason);
 
-    // 编码器状态码 -> 可读字符串
-    // (声明为静态成员: 只有与该类同一编译单元时 NVENC 枚举常量才保证可见)
-    static const char* nvencStatusName(NVENCSTATUS status);
-
     // ---- 初始化与重建 ----
     bool initCapture(std::string* error);
     bool initEncoder(std::string* error);
@@ -184,7 +183,8 @@ private:
     capture::CaptureConfig captureConfig_;
 
     capture::DxgiCapture capture_;
-    encoder::NvencEncoder encoder_;
+    std::unique_ptr<encoder::IEncoder> encoder_;   // 所选后端 (NVENC/QSV)
+    std::string encoderBackendName_;               // 当前后端名 (日志/诊断)
     TransportBackend transport_;
 
     bool started_ = false;       // start() 成功

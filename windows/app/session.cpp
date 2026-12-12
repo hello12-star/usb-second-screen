@@ -219,20 +219,6 @@ std::wstring FromUtf8(const std::string& text) {
     return out;
 }
 
-// ==================== 编码器状态名 ====================
-
-// 定义为静态成员函数: 只有与该类同一个编译单元时,
-// NVENC 的枚举常量才保证可见 (MSVC 下为枚举, MinGW 下为宏, 两种工具链都兼容)
-const char* Session::nvencStatusName(NVENCSTATUS status) {
-    if (status == NV_ENC_SUCCESS) {
-        return "NV_ENC_SUCCESS";
-    }
-    // 其余状态码直接输出数值, 避免依赖各 SDK 版本间的枚举差异
-    static thread_local char buffer[64];
-    std::snprintf(buffer, sizeof(buffer), "NVENCSTATUS(%d)", static_cast<int>(status));
-    return buffer;
-}
-
 // ==================== 构造 / 析构 ====================
 
 Session::Session() = default;
@@ -498,29 +484,21 @@ bool Session::initCapture(std::string* error) {
 }
 
 bool Session::initEncoder(std::string* error) {
-    encoder_.Destroy();  // 幂等; 重建时复用本函数
+    encoder_.reset();  // 幂等; 重建时复用本函数
 
-    if (!encoder::NvencEncoder::IsRuntimeAvailable()) {
-        if (error != nullptr) {
-            *error = "未找到 NvEncodeAPI64.dll 或其缺少创建入口, 无法使用 NVENC 硬件编码";
-        }
-        LogError("NVENC 运行时不可用 (NvEncodeAPI64.dll 缺失或导出缺失)");
-        return false;
-    }
-
-    encoder::NvencConfig config;
+    encoder::EncoderConfig config;
     config.width = videoWidth_;
     config.height = videoHeight_;
     config.fpsNum = opts_.fps;
     config.fpsDen = 1;
     config.bitrateBps = bitrateBps_;
     config.gopLength = opts_.gopLength;
-    config.presetLevel = opts_.presetLevel;
-    config.codec = (videoCodec_ == protocol::VideoCodec::H264) ? encoder::NvencCodec::H264
-                                                               : encoder::NvencCodec::H265;
+    config.qualityLevel = opts_.presetLevel;
+    config.codec = videoCodec_;
     config.vbvFrameCount = 2;  // VBV=2帧: 给复杂帧突发空间, 避免拖窗口时马赛克 (延迟仅增1帧)
 
     // 关键: 与采集共用同一块 D3D11 设备 (同一 GPU, CopyResource 零拷贝)
+    // QSV 跨卡场景下此设备仅作共享句柄来源 (后端内部处理)
     ID3D11Device* device = capture_.GetDevice();
     if (device == nullptr) {
         if (error != nullptr) {
@@ -530,26 +508,26 @@ bool Session::initEncoder(std::string* error) {
         return false;
     }
 
-    if (!encoder_.Initialize(config, device)) {
-        char buffer[512];
-        std::snprintf(buffer, sizeof(buffer),
-                      "NVENC 编码器初始化失败 (%s, %ux%u, %u fps, %u bps, 状态=%s)",
-                      codecName(videoCodec_), config.width, config.height, config.fpsNum,
-                      config.bitrateBps, nvencStatusName(encoder_.GetLastStatus()));
+    encoder::CreateResult created =
+        encoder::CreateEncoder(opts_.encoderBackend, config, device);
+    if (created.encoder == nullptr) {
         if (error != nullptr) {
-            *error = buffer;
+            *error = created.failReason;
         }
-        LogError("%s", buffer);
+        LogError("%s", created.failReason.c_str());
         return false;
     }
+    encoder_ = std::move(created.encoder);
+    encoderBackendName_ = created.backendName;
 
     encoderWidth_ = config.width;
     encoderHeight_ = config.height;
 
-    LogInfo("编码器已初始化: %s %ux%u, %u fps, 码率 %.2f Mbps, GOP %u, 预设 P%u",
-            codecName(videoCodec_), encoderWidth_, encoderHeight_, config.fpsNum,
+    LogInfo("编码器已初始化: [%s] %s %ux%u, %u fps, 码率 %.2f Mbps, GOP %u, 预设 P%u",
+            encoderBackendName_.c_str(), codecName(videoCodec_), encoderWidth_,
+            encoderHeight_, config.fpsNum,
             static_cast<double>(bitrateBps_) / 1000000.0, config.gopLength,
-            config.presetLevel);
+            opts_.presetLevel);
     return true;
 }
 
@@ -557,8 +535,8 @@ bool Session::rebuildPipeline(bool recreateCapture, std::string* error) {
     // 重建期间不能持有未释放的采集帧 (ReleaseFrame 要求先释放纹理引用)
     capture_.ReleaseFrame();
 
-    // 先销毁编码器: 它持有 D3D11 设备引用与 NVENC 会话, 必须早于采集设备销毁
-    encoder_.Destroy();
+    // 先销毁编码器: 它持有 D3D11 设备引用与编码会话, 必须早于采集设备销毁
+    encoder_.reset();
 
     if (recreateCapture) {
         // 完整重建采集: 重新定位显示器并取得最新分辨率
@@ -734,7 +712,7 @@ void Session::sendVideoConfig() {
 
 bool Session::sendEncoderConfigFrame() {
     encoder::EncodedPacket configPacket;
-    if (!encoder_.GetConfigPacket(configPacket)) {
+    if (!encoder_->GetConfigPacket(configPacket)) {
         LogWarn("未能取得编码器配置数据 (VPS/SPS/PPS)");
         return false;
     }
@@ -1015,17 +993,17 @@ int Session::run() {
         const bool wantIdr = forceIdr_.exchange(false);
         const int64_t tEncodeStart = nowUs();
         encoder::EncodedPacket packet;
-        if (!encoder_.Encode(frame.texture, static_cast<uint64_t>(frame.ptsUs), wantIdr,
+        if (!encoder_->Encode(frame.texture, static_cast<uint64_t>(frame.ptsUs), wantIdr,
                              packet)) {
             // 先释放采集帧, 再决定是否重建
             capture_.ReleaseFrame();
             ++encodeFailures;
             // 诊断走 LogInfo (stdout 行缓冲, 进程被强杀也不丢)
-            LogInfo("[诊断] Encode 失败: 帧=%ux%u 编码器配置=%ux%u status=%d",
+            LogInfo("[诊断] Encode 失败: 帧=%ux%u 编码器配置=%ux%u 原因=%s",
                     frame.width, frame.height, encoderWidth_, encoderHeight_,
-                    static_cast<int>(encoder_.GetLastStatus()));
+                    encoder_->GetLastErrorText());
             LogWarn("编码失败 (%d/%d), 编码器状态: %s", encodeFailures, kMaxEncodeFailures,
-                    nvencStatusName(encoder_.GetLastStatus()));
+                    encoder_->GetLastErrorText());
             if (encodeFailures >= kMaxEncodeFailures) {
                 encodeFailures = 0;
                 // Encode 返回 false 表示会话已不可靠 -> 重建编码器
@@ -1115,7 +1093,7 @@ void Session::logStats(int64_t nowUsValue) {
             static_cast<unsigned long long>(statsIdr_),
             static_cast<unsigned long long>(statsSkipped_),
             static_cast<unsigned long long>(inputEventCount_.load()),
-            encoder_.IsInitialized() ? "正常" : "未初始化", linkUp_.load() ? "正常" : "断开");
+            encoder_->IsInitialized() ? "正常" : "未初始化", linkUp_.load() ? "正常" : "断开");
 
     // 分段耗时 (本次统计窗口内的平均值), 用于定位帧率瓶颈
     {
@@ -1549,9 +1527,9 @@ void Session::shutdown() {
     }
 
     // 2. Flush 编码器: 输出队列剩余码流 (末包带 END_OF_STREAM 标志)
-    if (encoder_.IsInitialized() && transport_.isConnected()) {
+    if (encoder_->IsInitialized() && transport_.isConnected()) {
         std::vector<encoder::EncodedPacket> tail;
-        if (encoder_.Flush(tail)) {
+        if (encoder_->Flush(tail)) {
             uint64_t sentPackets = 0;
             for (const encoder::EncodedPacket& packet : tail) {
                 if (packet.data.empty()) {
@@ -1568,7 +1546,7 @@ void Session::shutdown() {
                         static_cast<unsigned long long>(sentPackets));
             }
         } else {
-            LogWarn("冲刷编码器失败: %s", nvencStatusName(encoder_.GetLastStatus()));
+            LogWarn("冲刷编码器失败: %s", encoder_->GetLastErrorText());
         }
     }
 
@@ -1592,7 +1570,7 @@ void Session::shutdown() {
     }
 
     // 6. 释放编码器与采集 (顺序: 编码器先于采集设备)
-    encoder_.Destroy();
+    encoder_.reset();
     capture_.ReleaseFrame();
     capture_.Shutdown();
 

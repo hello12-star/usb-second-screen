@@ -179,17 +179,17 @@ int main(int argc, char** argv) {
                 capture.GetWidth(), capture.GetHeight(), fps);
 
     // ---- 2. 初始化编码器 (复用采集的 D3D11 设备, 保证同一块 GPU) ----
-    uss::encoder::NvencEncoder encoder;
-    uss::encoder::NvencConfig encConfig;
+    uss::encoder::NvencBackend encoder;
+    uss::encoder::EncoderConfig encConfig;
     encConfig.width = capture.GetWidth();
     encConfig.height = capture.GetHeight();
     encConfig.fpsNum = fps;
     encConfig.fpsDen = 1;
     encConfig.bitrateBps = bitrate;
     encConfig.gopLength = 120;
-    encConfig.presetLevel = preset;
-    encConfig.codec = useH265 ? uss::encoder::NvencCodec::H265
-                              : uss::encoder::NvencCodec::H264;
+    encConfig.qualityLevel = preset;
+    encConfig.codec = useH265 ? uss::protocol::VideoCodec::H265
+                              : uss::protocol::VideoCodec::H264;
 
     // 复用采集的 D3D11 设备, 保证采集与编码在同一块 GPU 上 (零拷贝前提)
     if (!encoder.Initialize(encConfig, capture.GetDevice())) {

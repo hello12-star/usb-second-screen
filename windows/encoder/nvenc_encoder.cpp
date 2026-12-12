@@ -32,17 +32,17 @@ constexpr uint8_t kFlagKeyFrame = protocol::FrameFlag::KEY_FRAME;
 constexpr uint8_t kFlagConfigFrame = protocol::FrameFlag::CONFIG_FRAME;
 constexpr uint8_t kFlagEndOfStream = protocol::FrameFlag::END_OF_STREAM;
 
-// codec -> NV_ENC_CODEC_*_GUID
-GUID CodecGuidOf(NvencCodec codec)
+// codec -> NV_ENC_CODEC_*_GUID (protocol::VideoCodec)
+GUID CodecGuidOf(protocol::VideoCodec codec)
 {
-    return (codec == NvencCodec::H264) ? NV_ENC_CODEC_H264_GUID
-                                       : NV_ENC_CODEC_HEVC_GUID;
+    return (codec == protocol::VideoCodec::H264) ? NV_ENC_CODEC_H264_GUID
+                                                 : NV_ENC_CODEC_HEVC_GUID;
 }
 
-// presetLevel (1..4) -> NV_ENC_PRESET_P1..P4_GUID
-GUID PresetGuidOf(uint32_t presetLevel)
+// qualityLevel (1..4) -> NV_ENC_PRESET_P1..P4_GUID
+GUID PresetGuidOf(uint32_t qualityLevel)
 {
-    switch (presetLevel) {
+    switch (qualityLevel) {
     case 1:
         return NV_ENC_PRESET_P1_GUID;
     case 3:
@@ -56,22 +56,22 @@ GUID PresetGuidOf(uint32_t presetLevel)
 }
 
 // profile: H.265 用 Main (8bit 4:2:0), H.264 用 High
-GUID ProfileGuidOf(NvencCodec codec)
+GUID ProfileGuidOf(protocol::VideoCodec codec)
 {
-    return (codec == NvencCodec::H264) ? NV_ENC_H264_PROFILE_HIGH_GUID
-                                       : NV_ENC_HEVC_PROFILE_MAIN_GUID;
+    return (codec == protocol::VideoCodec::H264) ? NV_ENC_H264_PROFILE_HIGH_GUID
+                                                 : NV_ENC_HEVC_PROFILE_MAIN_GUID;
 }
 
 } // namespace
 
-NvencEncoder::NvencEncoder() = default;
+NvencBackend::NvencBackend() = default;
 
-NvencEncoder::~NvencEncoder()
+NvencBackend::~NvencBackend()
 {
     Destroy();
 }
 
-bool NvencEncoder::IsRuntimeAvailable()
+bool NvencBackend::IsRuntimeAvailable()
 {
     HMODULE dll = ::LoadLibraryW(L"NvEncodeAPI64.dll");
     if (dll == nullptr) {
@@ -86,7 +86,7 @@ bool NvencEncoder::IsRuntimeAvailable()
     return ok;
 }
 
-bool NvencEncoder::LoadApi()
+bool NvencBackend::LoadApi()
 {
     if (m_apiLoaded) {
         return true;
@@ -123,7 +123,7 @@ bool NvencEncoder::LoadApi()
     return true;
 }
 
-bool NvencEncoder::OpenSession()
+bool NvencBackend::OpenSession()
 {
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
     open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
@@ -135,10 +135,10 @@ bool NvencEncoder::OpenSession()
     return m_lastStatus == NV_ENC_SUCCESS;
 }
 
-bool NvencEncoder::InitEncoder()
+bool NvencBackend::InitEncoder()
 {
     const GUID codecGuid = CodecGuidOf(m_config.codec);
-    const GUID presetGuid = PresetGuidOf(m_config.presetLevel);
+    const GUID presetGuid = PresetGuidOf(m_config.qualityLevel);
 
     // 先取驱动给的低延迟预设配置, 再在其基础上定制
     NV_ENC_PRESET_CONFIG presetConfig{};
@@ -198,7 +198,7 @@ bool NvencEncoder::InitEncoder()
     return m_lastStatus == NV_ENC_SUCCESS;
 }
 
-bool NvencEncoder::CreateOutputBuffer()
+bool NvencBackend::CreateOutputBuffer()
 {
     NV_ENC_CREATE_BITSTREAM_BUFFER create{};
     create.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
@@ -212,7 +212,7 @@ bool NvencEncoder::CreateOutputBuffer()
     return m_bitstreamBuffer != nullptr;
 }
 
-bool NvencEncoder::CreateInputTexture()
+bool NvencBackend::CreateInputTexture()
 {
     // B8G8R8A8_UNORM 的内存布局与 NV_ENC_BUFFER_FORMAT_ARGB 一致
     //
@@ -241,7 +241,7 @@ bool NvencEncoder::CreateInputTexture()
     return true;
 }
 
-bool NvencEncoder::RegisterInputTexture()
+bool NvencBackend::RegisterInputTexture()
 {
     NV_ENC_REGISTER_RESOURCE reg{};
     reg.version = NV_ENC_REGISTER_RESOURCE_VER;
@@ -261,7 +261,7 @@ bool NvencEncoder::RegisterInputTexture()
     return m_registeredResource != nullptr;
 }
 
-bool NvencEncoder::ReadSequenceParams()
+bool NvencBackend::ReadSequenceParams()
 {
     uint8_t buffer[2048];
     uint32_t payloadSize = 0;
@@ -283,7 +283,7 @@ bool NvencEncoder::ReadSequenceParams()
     return !m_seqData.empty();
 }
 
-bool NvencEncoder::Initialize(const NvencConfig& config, ID3D11Device* device)
+bool NvencBackend::Initialize(const EncoderConfig& config, ID3D11Device* device)
 {
     Destroy();
 
@@ -350,7 +350,7 @@ bool NvencEncoder::Initialize(const NvencConfig& config, ID3D11Device* device)
     return true;
 }
 
-bool NvencEncoder::LockPacket(EncodedPacket& out)
+bool NvencBackend::LockPacket(EncodedPacket& out)
 {
     NV_ENC_LOCK_BITSTREAM lock{};
     lock.version = NV_ENC_LOCK_BITSTREAM_VER;
@@ -383,7 +383,7 @@ bool NvencEncoder::LockPacket(EncodedPacket& out)
     return true;
 }
 
-bool NvencEncoder::Encode(ID3D11Texture2D* input, uint64_t ptsUs, bool forceIdr,
+bool NvencBackend::Encode(ID3D11Texture2D* input, uint64_t ptsUs, bool forceIdr,
                           EncodedPacket& out)
 {
     out = EncodedPacket{};
@@ -471,7 +471,7 @@ bool NvencEncoder::Encode(ID3D11Texture2D* input, uint64_t ptsUs, bool forceIdr,
     return true;
 }
 
-bool NvencEncoder::Flush(std::vector<EncodedPacket>& tailPackets)
+bool NvencBackend::Flush(std::vector<EncodedPacket>& tailPackets)
 {
     tailPackets.clear();
     if (m_encoder == nullptr) {
@@ -503,7 +503,7 @@ bool NvencEncoder::Flush(std::vector<EncodedPacket>& tailPackets)
     return true;
 }
 
-bool NvencEncoder::GetConfigPacket(EncodedPacket& out) const
+bool NvencBackend::GetConfigPacket(EncodedPacket& out) const
 {
     out = EncodedPacket{};
     if (m_seqData.empty()) {
@@ -518,7 +518,7 @@ bool NvencEncoder::GetConfigPacket(EncodedPacket& out) const
     return true;
 }
 
-void NvencEncoder::Destroy()
+void NvencBackend::Destroy()
 {
     if (m_encoder != nullptr && m_apiLoaded) {
         if (m_registeredResource != nullptr) {
@@ -548,12 +548,12 @@ void NvencEncoder::Destroy()
     m_apiLoaded = false;
 }
 
-bool NvencEncoder::IsInitialized() const
+bool NvencBackend::IsInitialized() const
 {
     return m_encoder != nullptr && m_bitstreamBuffer != nullptr;
 }
 
-NVENCSTATUS NvencEncoder::GetLastStatus() const
+NVENCSTATUS NvencBackend::GetLastStatus() const
 {
     return m_lastStatus;
 }
