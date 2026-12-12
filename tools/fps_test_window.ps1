@@ -1,13 +1,23 @@
+# Test window for measuring real frame rate on the virtual display.
+# Default position assumes a 2560-wide main display (secondary starts at x=2560).
+# Override for other layouts, e.g. current secondary (1707,0)-(3307,1143):
+#   .\tools\fps_test_window.ps1 -Left 1800 -Top 50
+#   .\tools\fps_test_window.ps1 -Left 1800 -Top 50 -Width 1000 -Height 600
+param(
+    [int]$Left = 2700,
+    [int]$Top = 100,
+    [int]$Width = 1200,
+    [int]$Height = 800
+)
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-# 在虚拟屏上创建一个持续高频重绘的窗口, 用于测试真实帧率上限
-# 虚拟屏矩形: (2560,0)-(5120,1440)
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'USS FPS Test'
 $form.StartPosition = 'Manual'
-$form.Location = New-Object System.Drawing.Point(2700, 100)
-$form.Size = New-Object System.Drawing.Size(1200, 800)
+$form.Location = New-Object System.Drawing.Point($Left, $Top)
+$form.Size = New-Object System.Drawing.Size($Width, $Height)
 $form.TopMost = $true
 $form.BackColor = [System.Drawing.Color]::Black
 $form.FormBorderStyle = 'None'
