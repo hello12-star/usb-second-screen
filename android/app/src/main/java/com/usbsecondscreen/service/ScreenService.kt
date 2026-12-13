@@ -508,6 +508,11 @@ class ScreenService : Service() {
         val config = ProtocolCodec.decodeVideoConfig(payload) ?: return
         // 显示层比例: 优先笔记本主屏比例 (副屏是主屏桌面的延伸), 无主屏信息时
         // 降级为视频比例。统一入口 applyContentAspect()。
+        // v0.4.2: 填充模式由 PC 端 CONFIG_VIDEO 下发 (GUI「填充屏幕」选项),
+        // 平板设置面板不再提供该开关。fillMode 语义: 1=FILL 铺满, 0=FIT letterbox
+        if (config.fillMode != if (isFillMode()) 1 else 0) {
+            setFillMode(config.fillMode == 1)
+        }
         applyContentAspect()
         // "改参数 → stop → start" 在 decoderLock 内原子执行,
         // 避免与主线程 Surface 回调交叉造成重绑错乱 (I/O 线程 vs 主线程竞态)

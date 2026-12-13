@@ -131,6 +131,9 @@ struct SessionOptions {
     // 把鼠标指针合成进视频帧。开启后光标与画面严格同帧, 不会出现
     // "叠加层与视频不同步"导致的闪烁/错位。
     bool cursorOverlay = true;
+    // v0.4.2: 画面填充方式, 经 CONFIG_VIDEO 下发到平板端显示层。
+    // 1 = FILL 铺满 (默认); 0 = FIT 按主屏比例 letterbox
+    uint8_t fillMode = 1;
 };
 
 // ==================== 会话 ====================
@@ -269,6 +272,7 @@ private:
     uint64_t statsIdr_ = 0;         // 累计 IDR 帧数
     uint64_t statsTotalFrames_ = 0; // 累计发送帧数
     int64_t statsWindowStartUs_ = 0;
+    int64_t sessionStartUs_ = 0;    // 会话主循环进入时刻 (启动黑屏对策: 2s 内静态帧也编码)
 
     // ---- 帧率上限保护 (见主循环注释) ----
     // 采集层在 120Hz 屏上可跑 86fps, 但平板解码+刷新锁在 60fps,

@@ -166,6 +166,11 @@ struct VideoConfig {
     uint32_t fps;
     uint8_t  codec;         // VideoCodec
     uint8_t  lowLatency;    // 0=off, 1=on
+    // v0.4.2 扩展: 尾部追加 fillMode (22B -> 23B, 向后兼容)。
+    // 旧接收端按 22B 长度校验会拒收新报文 —— 平板端解码按"22B=旧格式(默认
+    // FILL), 23B=新格式"处理; 旧 PC 端不发送新字段, 平板保持本地设置。
+    // 0 = FIT (按主屏比例 letterbox), 1 = FILL (铺满全屏)
+    uint8_t  fillMode;      // 1 字节, 仅 CONFIG_VIDEO 新格式存在
 };
 
 // ---- 旋转变化 (ORIENTATION_CHANGE) ----

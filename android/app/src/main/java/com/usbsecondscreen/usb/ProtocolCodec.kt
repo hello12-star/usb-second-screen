@@ -139,6 +139,7 @@ data class VideoConfig(
     val fps: Int,
     val codec: Int,
     val lowLatency: Int,        // 0=off, 1=on
+    val fillMode: Int = 1,      // v0.4.2: 1=FILL 铺满, 0=FIT letterbox (旧报文默认 1)
 )
 
 /** 旋转变化 (OrientationChange) 负载 */
@@ -249,7 +250,8 @@ object ProtocolCodec {
     private const val HANDSHAKE_REQUEST_PAYLOAD_LEGACY = 19  // 旧 PC 端 (无主屏字段)
     private const val HANDSHAKE_RESPONSE_PAYLOAD = 17   // 1+1+1+4+4+4+1+1
     private const val HEARTBEAT_PAYLOAD = 9             // 8+1
-    private const val VIDEO_CONFIG_PAYLOAD = 18         // 4+4+4+4+1+1
+    private const val VIDEO_CONFIG_PAYLOAD = 18         // 4+4+4+4+1+1 (v0.4.1)
+    private const val VIDEO_CONFIG_PAYLOAD_V2 = 19      // v0.4.2: +fillMode(1B)
     private const val ORIENTATION_CHANGE_PAYLOAD = 10   // 2+4+4
     private const val STYLUS_EVENT_PAYLOAD = 34         // 8+1+6*4+1
     private const val SCROLL_EVENT_PAYLOAD = 24         // 8+4*4
@@ -400,9 +402,11 @@ object ProtocolCodec {
 
     /** 解析 CONFIG_VIDEO 负载 (18B) */
     fun decodeVideoConfig(payload: ByteArray): VideoConfig? {
-        if (payload.size != VIDEO_CONFIG_PAYLOAD) return null
+        // v0.4.2 双长度兼容: 18B = 旧格式 (fillMode 默认 FILL), 19B = 新格式
+        if (payload.size != VIDEO_CONFIG_PAYLOAD &&
+            payload.size != VIDEO_CONFIG_PAYLOAD_V2) return null
         val buf = leBuffer(payload, 0, payload.size)
-        return VideoConfig(
+        val cfg = VideoConfig(
             width = buf.int,
             height = buf.int,
             bitrate = buf.int,
@@ -410,6 +414,10 @@ object ProtocolCodec {
             codec = buf.get().toInt() and 0xFF,
             lowLatency = buf.get().toInt() and 0xFF,
         )
+        if (payload.size == VIDEO_CONFIG_PAYLOAD_V2) {
+            return cfg.copy(fillMode = buf.get().toInt() and 0xFF)
+        }
+        return cfg
     }
 
     /** 构造 CONFIG_VIDEO 完整帧 (一般由 Windows 端发送, 对称保留) */

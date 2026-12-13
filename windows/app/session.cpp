@@ -257,6 +257,7 @@ bool Session::start(const SessionOptions& options, std::string* error) {
     statsBytes_ = 0;
     statsIdr_ = 0;
     statsTotalFrames_ = 0;
+    sessionStartUs_ = nowUs();  // 启动黑屏对策基准: 2s 内静态帧也编码
     inputEventCount_.store(0);
 
     // ---- 1. 采集初始化 (必须先做: 编码器要复用采集创建的 D3D11 设备) ----
@@ -721,12 +722,14 @@ void Session::sendVideoConfig() {
     config.fps = opts_.fps;
     config.codec = static_cast<uint8_t>(videoCodec_);
     config.lowLatency = 1;
+    config.fillMode = opts_.fillMode;  // v0.4.2: GUI 填充屏幕选项下发
 
     const std::vector<uint8_t> fullFrame = codec::encodeVideoConfig(config);
     if (sendCtrlFrame(protocol::CtrlMsgType::CONFIG_VIDEO, fullFrame)) {
-        LogInfo("已下发 VideoConfig: %ux%u, %s, %u fps, %.2f Mbps, lowLatency=1",
+        LogInfo("已下发 VideoConfig: %ux%u, %s, %u fps, %.2f Mbps, lowLatency=1, fill=%s",
                 config.width, config.height, codecName(videoCodec_), config.fps,
-                static_cast<double>(config.bitrate) / 1000000.0);
+                static_cast<double>(config.bitrate) / 1000000.0,
+                config.fillMode ? "FILL" : "FIT");
     } else {
         LogWarn("下发 VideoConfig 失败");
     }
@@ -892,6 +895,14 @@ int Session::run() {
             ++statsSkipped_;
             capture_.ReleaseFrame();
             captureErrors = 0;
+            // 启动后 2s 内不跳过静态帧: VDD 刚被切换/刚连上时桌面渲染滞后,
+            // 首帧可能采到纯黑, 若此后全部跳过, 平板会一直黑屏到用户把鼠标
+            // 移入副屏才出画面 (GUI 真机验证发现的体验问题)。持续编码 2s
+            // 静态帧, 平板在桌面渲染完成后立即拿到真实内容 (真机实测副屏
+            // 此时壁纸已渲染, 像素非黑, 修复后应直接显示壁纸)。
+            if (nowUs() - sessionStartUs_ < 2000000LL) {
+                goto encode_frame;  // 带着已采集的帧走编码路径
+            }
             continue;
         }
         if (status == capture::CaptureStatus::AccessLost) {
@@ -1014,6 +1025,7 @@ int Session::run() {
         }
 
         // ---- 编码 ----
+encode_frame:
         // 若对端请求了 IDR, 补发一次 SPS/PPS 配置帧 (解码器初始化所需)
         if (requestConfigFrameOnIdr_.exchange(false)) {
             sendEncoderConfigFrame();

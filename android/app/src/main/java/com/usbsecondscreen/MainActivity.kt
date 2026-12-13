@@ -208,46 +208,20 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 弹出设置面板: 实时流信息 + 码率切换 + 关键帧刷新。
+     * 弹出设置面板: 实时流信息 + 帧率角标开关 + 关键帧刷新。
      *
-     * 帧率不在此处提供: Hz 由 PC 端启动参数 / 虚拟屏设置决定
-     * (平板侧改 Hz 需要重建编码器且依赖虚拟屏实际刷新率, 故收敛到 PC 端)。
-     * 码率区分两个值: 目标码率 (用户设定, PC 端自适应逼近) 与当前生效码率
-     * (PC 端实际编码码率, 由 CONFIG_VIDEO 同步, 拥塞时会被下调)。
+     * v0.4.2 功能收敛到 PC 端 GUI: 目标码率切换与画面填充方式均由 PC 端
+     * 下发 (CONFIG_VIDEO), 平板端不再提供本地入口。
+     * 「请求关键帧」保留: 画面卡住/花屏时的端侧应急刷新入口。
      */
     private fun showSettingsDialog() {
         val svc = service
         val streamInfo = svc?.getStreamInfo()
         val infoText = streamInfo?.summary ?: "未连接 PC 端"
-        val targetBps = streamInfo?.targetBitrateBps ?: 40_000_000
-        val currentBps = streamInfo?.currentBitrateBps ?: targetBps
-
-        // 选项 = 常用档位 ∪ 目标值 ∪ 当前生效值。单位 Mbps, 升序去重。
-        // 默认选中目标值: 自适应下调后当前值会低于目标, 若默认选中当前值,
-        // 用户只想点"应用"就会把目标悄悄改成下调后的值。
-        val targetMbps = Math.round(targetBps / 1_000_000.0).toInt().coerceAtLeast(1)
-        val currentMbps = Math.round(currentBps / 1_000_000.0).toInt().coerceAtLeast(1)
-        val mbpsOptions = (intArrayOf(10, 20, 40, 60, 80) + targetMbps + currentMbps)
-            .distinct()
-            .sorted()
-        val bitrateLabels = mbpsOptions.map {
-            when {
-                it == targetMbps && it == currentMbps -> "$it Mbps (目标/当前)"
-                it == targetMbps -> "$it Mbps (目标)"
-                it == currentMbps -> "$it Mbps (当前生效)"
-                else -> "$it Mbps"
-            }
-        }
-        val bpsIdx = mbpsOptions.indexOf(targetMbps).coerceAtLeast(0)
 
         val density = resources.displayMetrics.density
         val pad = (16 * density).toInt()
         val gap = (10 * density).toInt()
-
-        val bitrateSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, bitrateLabels)
-            setSelection(bpsIdx)
-        }
 
         // 实时帧率角标开关 (v0.4): 状态在服务侧 SharedPreferences 持久化
         val fpsEnabledInitial = svc?.isFpsOverlayEnabled() ?: true
@@ -255,14 +229,6 @@ class MainActivity : Activity() {
             text = "显示实时帧率角标"
             textSize = 13f
             isChecked = fpsEnabledInitial
-        }
-
-        // 画面填充方式开关 (v0.4.1): 开=铺满(FILL, 默认) 关=保持比例(letterbox)
-        val fillInitial = svc?.isFillMode() ?: true
-        val fillSwitch = android.widget.Switch(this).apply {
-            text = "画面铺满全屏 (关闭则保持比例留黑边)"
-            textSize = 13f
-            isChecked = fillInitial
         }
 
         val container = LinearLayout(this).apply {
@@ -273,46 +239,19 @@ class MainActivity : Activity() {
                 textSize = 13f
                 setPadding(0, 0, 0, gap)
             })
-            addView(TextView(context).apply {
-                text = "目标码率"
-                textSize = 13f
-                setPadding(0, gap, 0, 0)
-            })
-            addView(bitrateSpinner)
-            addView(TextView(context).apply {
-                text = "PC 端会自动逼近目标值; 若受 USB 链路或平板解码能力限制," +
-                    "当前生效值可能更低。"
-                textSize = 11f
-                setPadding(0, gap, 0, 0)
-            })
             addView(fpsSwitch, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = gap })
-            addView(fillSwitch, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = gap / 2 })
         }
 
         AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)
             .setView(container)
-            .setPositiveButton("应用") { _, _ ->
+            .setPositiveButton(R.string.settings_close) { _, _ ->
                 if (svc != null) {
-                    val selectedBps = mbpsOptions[bitrateSpinner.selectedItemPosition] * 1_000_000
-                    if (selectedBps != targetBps && svc.requestBitrate(selectedBps)) {
-                        Toast.makeText(
-                            this,
-                            "已请求目标码率 ${selectedBps / 1_000_000} Mbps (PC 端将自适应逼近)",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
                     if (fpsSwitch.isChecked != fpsEnabledInitial) {
                         svc.setFpsOverlayEnabled(fpsSwitch.isChecked)
-                    }
-                    if (fillSwitch.isChecked != fillInitial) {
-                        svc.setFillMode(fillSwitch.isChecked)
                     }
                 }
             }

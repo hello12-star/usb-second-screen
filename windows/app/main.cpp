@@ -32,6 +32,8 @@
 #endif
 #include <Windows.h>
 #include <shellapi.h>
+#include <dxgi1_2.h>
+#include <d3d11.h>
 
 namespace {
 
@@ -65,6 +67,10 @@ void PrintUsage() {
         "\n"
         "选项:\n"
         "  --list-monitors          列出所有桌面显示器后退出\n"
+        "  --probe-encoder          探测编码后端可用性后退出 (供控制软件预检)\n"
+        "                           输出 KEY=VALUE 行: BACKEND/NVENC/QSV/REASON/CATEGORY\n"
+        "                           CATEGORY: ok | no-intel-gpu | vpl-unavailable |\n"
+        "                                     nvenc-unavailable | cross-gpu\n"
         "  --monitor <name>         采集目标显示器, 如 \\\\.\\\\DISPLAY47 或 DISPLAY47\n"
         "                           (默认: 主显示器)\n"
         "  --serial <id>            目标 Android 设备序列号 (多设备时使用)\n"
@@ -74,11 +80,173 @@ void PrintUsage() {
         "  --preset <1..4>          质量预设, 1 最快 ... 4 最清晰 (默认 2)\n"
         "  --encoder <auto|nvenc|qsv> 编码后端 (默认 auto: 先 NVENC 后 QSV)\n"
         "  --gop <n>                IDR 间隔帧数 (不传 = 按编码后端默认: NVENC 30 / 核显 120)\n"
+        "  --fill-mode <fill|fit>   画面填充: fill=铺满 (默认) / fit=主屏比例 letterbox\n"
         "  -h, --help               显示本帮助\n"
         "\n"
         "示例:\n"
         "  uss_app --list-monitors\n"
         "  uss_app --monitor DISPLAY47 --fps 120 --bitrate 20m\n");
+}
+
+// 编码器预检探测 (--probe-encoder, 控制软件 GUI 调用):
+// 浅探测: 只查运行时可用性 (NvEncodeAPI64.dll / libvpl.dll), 不建编码会话。
+// 深探测 (--probe-encoder --monitor X): 真实创建该显示器的 D3D11 设备并
+//   Initialize 编码器后立刻销毁, 能精确探出跨卡 (MFX_ERR_INVALID_HANDLE) 等
+//   只有真初始化才暴露的问题。约耗数百 ms, GUI 启动前调用可接受。
+// 输出机器可读 KEY=VALUE 行 + 结尾 RESULT=ok|fail, GUI 按行解析。
+// REASON 含中文, GUI 侧按 UTF-8 解码。
+int ProbeEncoder(uss::encoder::Backend choice, const std::wstring& monitor) {
+    // ---- 深探测: 按目标显示器真实初始化一次编码器 ----
+    if (!monitor.empty()) {
+        const char* backendName =
+            (choice == uss::encoder::Backend::Nvenc) ? "NVENC"
+            : (choice == uss::encoder::Backend::Qsv) ? "QSV" : "AUTO";
+
+        // 按显示器名定位 DXGI output, 并在它所属的适配器上建 D3D11 设备
+        // (单次枚举同时取得 output 与 adapter, 与真实采集路径 LocateTargetOutput 一致)
+        ID3D11Device* device = nullptr;
+        ID3D11DeviceContext* context = nullptr;
+        D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+        bool found = false;
+        {
+            IDXGIFactory1* factory = nullptr;
+            if (SUCCEEDED(::CreateDXGIFactory1(__uuidof(IDXGIFactory1),
+                                               (void**)&factory))) {
+                IDXGIAdapter1* adapter = nullptr;
+                for (UINT a = 0; !found &&
+                     factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+                    IDXGIOutput* output = nullptr;
+                    for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+                        DXGI_OUTPUT_DESC desc{};
+                        if (SUCCEEDED(output->GetDesc(&desc)) &&
+                            wcscmp(desc.DeviceName, monitor.c_str()) == 0) {
+                            HRESULT hr = ::D3D11CreateDevice(
+                                adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+                                nullptr, 0, D3D11_SDK_VERSION, &device, &fl, &context);
+                            if (FAILED(hr)) {
+                                std::printf("BACKEND=%s\n", backendName);
+                                std::printf("CATEGORY=device-failed\n");
+                                std::printf("REASON=D3D11CreateDevice 失败 (hr=0x%08lX)\n",
+                                            (unsigned long)hr);
+                                std::printf("RESULT=fail\n");
+                                output->Release();
+                                adapter->Release();
+                                factory->Release();
+                                return 2;
+                            }
+                            found = true;
+                        }
+                        output->Release();
+                        if (found) break;
+                    }
+                    adapter->Release();
+                }
+                factory->Release();
+            }
+        }
+        if (!found) {
+            std::printf("BACKEND=%s\n", backendName);
+            std::printf("CATEGORY=monitor-not-found\n");
+            std::printf("REASON=未找到显示器 %s\n", uss::app::ToUtf8(monitor).c_str());
+            std::printf("RESULT=fail\n");
+            return 2;
+        }
+
+        // 用小尺寸编码器配置做真实初始化探测 (2800x2000 的 Query/Init 耗时更长)
+        uss::encoder::EncoderConfig cfg;
+        cfg.width = 1280;
+        cfg.height = 720;
+        cfg.fpsNum = 60;
+        cfg.fpsDen = 1;
+        cfg.bitrateBps = 8000000;
+        cfg.gopLength = 120;
+        cfg.qualityLevel = 1;
+        cfg.codec = uss::protocol::VideoCodec::H265;
+        auto result = uss::encoder::CreateEncoder(choice, cfg, device);
+        const bool ok = result.encoder != nullptr;
+
+        std::printf("BACKEND=%s\n", ok ? result.backendName : backendName);
+        std::printf("NVENC=%d\n",
+                    ok ? (result.backendName == std::string("NVENC") ? 1 : 0)
+                       : (choice != uss::encoder::Backend::Qsv &&
+                          uss::encoder::IsBackendAvailable(uss::encoder::Backend::Nvenc) ? 1 : 0));
+        std::printf("QSV=%d\n",
+                    ok ? (result.backendName == std::string("QSV") ? 1 : 0)
+                       : (choice != uss::encoder::Backend::Nvenc &&
+                          uss::encoder::IsBackendAvailable(uss::encoder::Backend::Qsv) ? 1 : 0));
+
+        std::string category = "ok";
+        std::string reason;
+        if (!ok) {
+            // 失败分类: 核显路径的 SetHandle 失败 = 跨卡
+            if (choice == uss::encoder::Backend::Qsv &&
+                result.failReason.find("不是 Intel 核显适配器") != std::string::npos) {
+                category = "cross-gpu";
+            } else if (choice == uss::encoder::Backend::Qsv) {
+                category = "vpl-unavailable";
+            } else if (choice == uss::encoder::Backend::Nvenc) {
+                category = "nvenc-unavailable";
+            } else {
+                category = "auto-unavailable";
+            }
+            reason = result.failReason;
+        } else if (choice == uss::encoder::Backend::Auto) {
+            // Auto 成功: 报告实际选中的后端
+            reason = result.backendName;
+        }
+
+        std::printf("CATEGORY=%s\n", category.c_str());
+        std::printf("REASON=%s\n", reason.c_str());
+        std::printf("SELECTED=%s\n", ok ? result.backendName : "");
+        std::printf("RESULT=%s\n", ok ? "ok" : "fail");
+        result.encoder.reset();  // 立即销毁探测会话
+        if (context) context->Release();
+        if (device) device->Release();
+        return ok ? 0 : 2;
+    }
+
+    // ---- 浅探测 (无 --monitor): 只查运行时 ----
+    std::string nvencReason;
+    std::string qsvReason;
+    const bool nvencOk =
+        uss::encoder::IsBackendAvailable(uss::encoder::Backend::Nvenc, &nvencReason);
+    const bool qsvOk =
+        uss::encoder::IsBackendAvailable(uss::encoder::Backend::Qsv, &qsvReason);
+
+    std::string category = "ok";
+    std::string reason;
+
+    if (choice == uss::encoder::Backend::Nvenc) {
+        if (!nvencOk) {
+            category = "nvenc-unavailable";
+            reason = nvencReason;
+        }
+    } else if (choice == uss::encoder::Backend::Qsv) {
+        if (!qsvOk) {
+            // 区分「无核显硬件」与「运行时不可用」: libvpl.dll 是 Win11 系统组件,
+            // 老机器缺失属环境问题而非硬件缺失; 硬件有无无法在此精确判定,
+            // GUI 文案对两种情况都给「更新驱动/系统」指引。
+            category = "vpl-unavailable";
+            reason = qsvReason;
+        }
+    } else {  // Auto
+        if (!nvencOk && !qsvOk) {
+            category = "auto-unavailable";
+            reason = "NVENC: " + nvencReason + "; QSV: " + qsvReason;
+        }
+    }
+
+    const char* backendName =
+        (choice == uss::encoder::Backend::Nvenc) ? "NVENC"
+        : (choice == uss::encoder::Backend::Qsv) ? "QSV" : "AUTO";
+
+    std::printf("BACKEND=%s\n", backendName);
+    std::printf("NVENC=%d\n", nvencOk ? 1 : 0);
+    std::printf("QSV=%d\n", qsvOk ? 1 : 0);
+    std::printf("CATEGORY=%s\n", category.c_str());
+    std::printf("REASON=%s\n", reason.c_str());
+    std::printf("RESULT=%s\n", (category == "ok") ? "ok" : "fail");
+    return (category == "ok") ? 0 : 2;
 }
 
 // 解析码率: 支持纯数字与 k/m/g 后缀 (大小写不敏感)
@@ -234,6 +402,7 @@ int main(int argc, char** argv) {
 
     uss::app::SessionOptions options;
     bool listMonitors = false;
+    bool probeEncoder = false;
 
     // 取下一个参数 (UTF-8); 缺失时返回 false
     auto nextValue = [&wargc, &wargv](int& index, std::string* out) -> bool {
@@ -256,6 +425,10 @@ int main(int argc, char** argv) {
         }
         if (arg == L"--list-monitors") {
             listMonitors = true;
+            continue;
+        }
+        if (arg == L"--probe-encoder") {
+            probeEncoder = true;
             continue;
         }
         if (arg == L"--monitor") {
@@ -353,6 +526,24 @@ int main(int argc, char** argv) {
             options.cursorOverlay = true;
             continue;
         }
+        if (arg == L"--fill-mode") {
+            std::string value;
+            if (!nextValue(i, &value)) {
+                std::printf("错误: --fill-mode 缺少取值\n");
+                ::LocalFree(wargv);
+                return 1;
+            }
+            if (value == "fill" || value == "fillmode" || value == "1") {
+                options.fillMode = 1;
+            } else if (value == "fit" || value == "0") {
+                options.fillMode = 0;
+            } else {
+                std::printf("错误: --fill-mode 取值非法 (fill / fit)\n");
+                ::LocalFree(wargv);
+                return 1;
+            }
+            continue;
+        }
         if (arg == L"--gop") {
             std::string value;
             if (!nextValue(i, &value) ||
@@ -376,6 +567,14 @@ int main(int argc, char** argv) {
         ListMonitors();
         ::LocalFree(wargv);
         return 0;
+    }
+
+    // 编码器预检 (控制软件 GUI 用): 输出 KEY=VALUE 后退出。
+    // 带 --monitor 时做深探测 (真实初始化编码器, 可探出跨卡)
+    if (probeEncoder) {
+        const int rc = ProbeEncoder(options.encoderBackend, options.monitorName);
+        ::LocalFree(wargv);
+        return rc;
     }
 
     // ---- 校验目标显示器 ----

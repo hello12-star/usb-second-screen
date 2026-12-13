@@ -1,0 +1,724 @@
+/**
+ * 主窗口: 状态 + 参数 + 启动/停止 + 日志
+ *
+ * 布局 (纯代码构建, 无 XAML):
+ *   [状态区: VDD / adb / 设备 / 编码器 预检结果]
+ *   [参数区: 显示器 | 分辨率 | 编码器 | 帧率 | 码率 | 光标]
+ *   [操作区: 启动投屏 | 停止 | 重新预检 | VDD 安装按钮]
+ *   [日志区: 滚动文本]
+ *
+ * 状态机 (DESIGN §3): 检测 VDD ->(缺失引导安装)-> 检测 adb & 设备
+ *   ->(未装 App 则自动装)-> 启动 uss_app -> 等隧道 -> 拉平板 App。
+ */
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using Uss.ControlPanel.Core;
+
+namespace Uss.ControlPanel
+{
+    public class MainWindow : Window
+    {
+        private readonly Settings _settings;
+        private readonly Launcher _launcher = new Launcher();
+
+        // ---- 状态区 ----
+        private readonly TextBlock _statusVdd = new TextBlock();
+        private readonly TextBlock _statusAdb = new TextBlock();
+        private readonly TextBlock _statusEncoder = new TextBlock();
+
+        // ---- 参数区 ----
+        private readonly ComboBox _cboMonitor = new ComboBox();
+        private readonly ComboBox _cboResolution = new ComboBox();
+        private readonly ComboBox _cboEncoder = new ComboBox();
+        private readonly ComboBox _cboBitrate = new ComboBox();
+
+        // ---- 操作区 ----
+        private readonly Button _btnStart = new Button { Content = "启动投屏", Height = 36, FontSize = 14 };
+        private readonly Button _btnStop = new Button { Content = "停止", Height = 36, FontSize = 14, IsEnabled = false };
+        private readonly Button _btnRecheck = new Button { Content = "重新检测", Height = 28 };
+        private readonly Button _btnVdd = new Button { Content = "安装虚拟显示器 (VDD)...", Height = 28 };
+
+        // ---- 日志 ----
+        private readonly TextBox _txtLog = new TextBox
+        {
+            IsReadOnly = true,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 11
+        };
+
+        private List<MonitorInfo> _monitors;
+
+        public MainWindow()
+        {
+            Title = "USB Second Screen 控制面板";
+            Width = 640;
+            Height = 720;
+            MinWidth = 560;
+            MinHeight = 600;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+            _settings = Settings.Load();
+            Log.OnLine += line => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _txtLog.AppendText(line + Environment.NewLine);
+                _txtLog.ScrollToEnd();
+            }));
+
+            BuildUi();
+            LoadSettingsToUi();
+
+            Loaded += (s, e) => RunPrecheckAsync();
+            Closing += (s, e) =>
+            {
+                _launcher.Stop();
+                _settings.Save();
+            };
+
+            _btnStart.Click += OnStartClick;
+            _btnStop.Click += OnStopClick;
+            _btnRecheck.Click += (s, e) => RunPrecheckAsync();
+            _btnVdd.Click += OnInstallVddClick;
+        }
+
+        // ==================== UI 构建 ====================
+
+        private void BuildUi()
+        {
+            var root = new Grid { Margin = new Thickness(12) };
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });  // 状态
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });  // 参数
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });  // 操作
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 日志
+
+            // ---- 状态区 ----
+            var statusGroup = MakeGroup("环境状态", MakeStatusGrid());
+            Grid.SetRow(statusGroup, 0);
+            root.Children.Add(statusGroup);
+
+            // ---- 参数区 ----
+            var paramGroup = MakeGroup("投屏参数", MakeParamGrid());
+            Grid.SetRow(paramGroup, 1);
+            root.Children.Add(paramGroup);
+
+            // ---- 操作区 ----
+            var opPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 8) };
+            _btnStart.MinWidth = 140;
+            _btnStop.MinWidth = 90;
+            opPanel.Children.Add(_btnStart);
+            opPanel.Children.Add(MakeSpacer(8));
+            opPanel.Children.Add(_btnStop);
+            opPanel.Children.Add(MakeSpacer(16));
+            opPanel.Children.Add(_btnRecheck);
+            opPanel.Children.Add(MakeSpacer(8));
+            opPanel.Children.Add(_btnVdd);
+            Grid.SetRow(opPanel, 2);
+            root.Children.Add(opPanel);
+
+            // ---- 日志区 ----
+            var logGroup = MakeGroup("运行日志", _txtLog);
+            Grid.SetRow(logGroup, 3);
+            root.Children.Add(logGroup);
+
+            Content = root;
+        }
+
+        private Grid MakeStatusGrid()
+        {
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            AddStatusRow(g, 0, "虚拟显示器:", _statusVdd);
+            AddStatusRow(g, 1, "平板 (adb):", _statusAdb);
+            AddStatusRow(g, 2, "编码器:", _statusEncoder);
+            return g;
+        }
+
+        private void AddStatusRow(Grid g, int row, string label, TextBlock value)
+        {
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var l = new TextBlock { Text = label, Margin = new Thickness(0, 2, 8, 2), Foreground = Brushes.Gray };
+            Grid.SetRow(l, row);
+            Grid.SetColumn(l, 0);
+            Grid.SetRow(value, row);
+            Grid.SetColumn(value, 1);
+            value.Margin = new Thickness(0, 2, 0, 2);
+            g.Children.Add(l);
+            g.Children.Add(value);
+        }
+
+        private Grid MakeParamGrid()
+        {
+            var g = new Grid();
+            for (int i = 0; i < 4; i++)
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            // 两个视觉行: 每行放两组 [标签+下拉框] (StackPanel 纵向排), 四个
+            // 参数在两条水平线上对齐。之前 row*2 落在不存在的行上导致布局塌陷
+            // (下拉框互相遮挡、看似"无法点击")。
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            AddCombo(g, 0, 0, "显示器", _cboMonitor);
+            AddCombo(g, 1, 0, "分辨率", _cboResolution,
+                "选「填充屏幕」= 把虚拟屏分辨率切到平板物理分辨率, 画面无黑边满屏显示;\n"
+                + "选具体分辨率 = 按该分辨率设置虚拟屏 (letterbox 基准与画面比例随之变化)。");
+            AddCombo(g, 2, 1, "编码器", _cboEncoder);
+            AddCombo(g, 3, 1, "码率", _cboBitrate,
+                "PC 端会自动逼近目标码率; 若受 USB 链路或平板解码能力限制, 当前生效值可能更低。\n"
+                + "码率越高画面越清晰, 但延迟与发热略增。高分辨率屏幕建议 40m 起步。");
+
+            _cboEncoder.Items.Add("自动 (推荐)");
+            _cboEncoder.Items.Add("独显 NVIDIA (NVENC)");
+            _cboEncoder.Items.Add("核显 Intel");
+            _cboEncoder.SelectedIndex = 0;
+
+            foreach (var b in new[] { "10m", "20m", "30m", "40m", "60m", "80m" })
+                _cboBitrate.Items.Add(b);
+            _cboBitrate.SelectedIndex = 3; // 40m
+
+            // 显示器切换时刷新分辨率候选 (VDD 注册的 modes)
+            _cboMonitor.SelectionChanged += (s, e) => RefreshResolutionOptions();
+            return g;
+        }
+
+        private void AddCombo(Grid g, int col, int row, string label, ComboBox combo, string tooltip = null)
+        {
+            // 标签与下拉框纵向放在同一个单元格内: 同一行内的两组控件水平对齐。
+            // tooltip 非空时渲染为标签旁的「?」小问号 (悬停/点击显示说明文字)。
+            var stack = new StackPanel();
+            var labelRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 2) };
+            labelRow.Children.Add(new TextBlock { Text = label, Foreground = Brushes.Gray });
+            if (!string.IsNullOrEmpty(tooltip))
+            {
+                var q = new TextBlock
+                {
+                    Text = " ?",
+                    Foreground = Brushes.DodgerBlue,
+                    FontWeight = FontWeights.Bold,
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    ToolTip = tooltip,
+                    Margin = new Thickness(2, 0, 0, 0)
+                };
+                // 悬停 ToolTip 之外, 点击也弹出说明 (ToolTip 只响应悬停;
+                // 点击时临时 Popup 更可靠, 这里复用 ToolTip 的强制打开)
+                q.MouseLeftButtonUp += (s, e) =>
+                {
+                    var tt = q.ToolTip as ToolTip;
+                    if (tt == null)
+                    {
+                        tt = new ToolTip { Content = tooltip, StaysOpen = true };
+                        q.ToolTip = tt;
+                    }
+                    tt.PlacementTarget = q;
+                    tt.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+                    tt.IsOpen = true;
+                };
+                q.MouseLeave += (s, e) =>
+                {
+                    var tt = q.ToolTip as ToolTip;
+                    if (tt != null && tt.StaysOpen) tt.IsOpen = false;
+                };
+                labelRow.Children.Add(q);
+            }
+            stack.Children.Add(labelRow);
+            combo.Height = 26;
+            stack.Children.Add(combo);
+            Grid.SetColumn(stack, col);
+            Grid.SetRow(stack, row);
+            g.Children.Add(stack);
+        }
+
+        private GroupBox MakeGroup(string header, UIElement content)
+        {
+            return new GroupBox { Header = header, Content = content, Margin = new Thickness(0, 0, 0, 4) };
+        }
+
+        private FrameworkElement MakeSpacer(double width)
+        {
+            return new Border { Width = width };
+        }
+
+        // ==================== 设置读写 ====================
+
+        private void LoadSettingsToUi()
+        {
+            _cboEncoder.SelectedIndex = _settings.Encoder == "nvenc" ? 1
+                : _settings.Encoder == "qsv" ? 2 : 0;
+            var brIdx = _cboBitrate.Items.IndexOf(_settings.Bitrate);
+            if (brIdx >= 0) _cboBitrate.SelectedIndex = brIdx;
+        }
+
+        private void SaveUiToSettings()
+        {
+            _settings.Encoder = _cboEncoder.SelectedIndex == 1 ? "nvenc"
+                : _cboEncoder.SelectedIndex == 2 ? "qsv" : "auto";
+            _settings.Bitrate = _cboBitrate.SelectedItem as string ?? "40m";
+            _settings.Save();
+        }
+
+        // ==================== 预检 ====================
+
+        private void SetStatus(TextBlock tb, string text, bool ok)
+        {
+            tb.Text = text;
+            tb.Foreground = ok ? Brushes.Green
+                : text.Contains("...") ? Brushes.DarkOrange : Brushes.Red;
+        }
+
+        private void RunPrecheckAsync()
+        {
+            Log.Info("环境检测开始");
+            SetStatus(_statusVdd, "检测中...", false);
+            SetStatus(_statusAdb, "检测中...", false);
+            SetStatus(_statusEncoder, "检测中...", false);
+
+            // 保留用户已选的分辨率/编码器/码率: 重新检测只刷新状态与列表,
+            // 不重置选择 (否则选好分辨率点重新检测会被推回当前模式, 实测反馈)。
+            var prevResolution = _cboResolution.SelectedItem as string;
+            var prevEncoderIdx = _cboEncoder.SelectedIndex;
+            var prevBitrateIdx = _cboBitrate.SelectedIndex;
+
+            Task.Run(() =>
+            {
+                try
+                {
+                // 1. 显示器 / VDD (UI 只列副屏: 主屏不是投屏目标, 列出只会误导)
+                List<MonitorInfo> monitors;
+                var vddOk = VddManager.IsInstalled(out monitors);
+                var secondary = monitors.Where(m => !m.IsPrimary).ToList();
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _monitors = monitors;
+                    _cboMonitor.Items.Clear();
+                    foreach (var m in secondary)
+                        _cboMonitor.Items.Add(m.DeviceName + "  " + m.Mode);
+                    if (secondary.Count > 0) _cboMonitor.SelectedIndex = 0;
+                    // 恢复用户选择 (刷新分辨率候选后, 保持 prevResolution;
+                    // 该项已不存在 — 如 VDD 分辨率被外部改掉 — 则回退默认选中)
+                    _cboEncoder.SelectedIndex = prevEncoderIdx >= 0 ? prevEncoderIdx : 0;
+                    _cboBitrate.SelectedIndex = prevBitrateIdx >= 0 ? prevBitrateIdx : 3;
+                    var resIdx = _cboResolution.Items.IndexOf(prevResolution);
+                    _cboResolution.SelectedIndex = resIdx >= 0 ? resIdx : 0;
+
+                    if (vddOk)
+                    {
+                        SetStatus(_statusVdd, "已安装 (" + secondary.Count + " 块副屏)", true);
+                        Log.Info("副屏: {0}",
+                            secondary.Count > 0
+                                ? string.Join("; ", secondary.Select(m => m.DeviceName + " " + m.Mode))
+                                : "无");
+                    }
+                    else
+                    {
+                        SetStatus(_statusVdd, "未检测到副屏 (可能未安装或被禁用)", false);
+                        Log.Warn("未检测到副屏, 共 {0} 台显示器", monitors.Count);
+                    }
+                }));
+
+                // 2. adb / 设备
+                var adb = AdbBridge.Resolve(_settings.AdbPath);
+                if (adb == null)
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                        SetStatus(_statusAdb, "未找到 adb (下载 platform-tools 后放到 uss_app.exe 旁)", false)));
+                }
+                else
+                {
+                    var serials = AdbBridge.OnlineSerials();
+                    if (serials.Count == 0)
+                    {
+                        // 诊断: 记录 devices 原始输出, 区分「真无设备」与「adb 调用失败」
+                        var raw = AdbBridge.Run(new[] { "devices" }, 30);
+                        Log.Warn("adb devices 原始输出: ok={0} timeout={1} out=[{2}]",
+                            raw.Ok, raw.Timeout, (raw.Output ?? "").Replace("\r", "").Replace("\n", "|"));
+                    }
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (serials.Count > 0)
+                        {
+                            SetStatus(_statusAdb, "已连接: " + string.Join(", ", serials), true);
+                            Log.Info("adb 设备: {0}", string.Join(", ", serials));
+                        }
+                        else
+                        {
+                            SetStatus(_statusAdb, "无已授权设备 (插 USB 线 + 平板开 USB 调试)", false);
+                            Log.Warn("无已授权 adb 设备");
+                        }
+                    }));
+                }
+
+                // 3. 编码器 (经 uss_app --probe-encoder, 带显示器做深探测)
+                // 注意: _cboEncoder 是 UI 对象, 后台线程不能直接读 SelectedIndex
+                // (InvalidOperationException); 先在 UI 线程取值再进后台探测。
+                // 深探测按目标显示器真实初始化编码器: 跨卡 (双卡机器强制核显)
+                // 只有真初始化才暴露 (MFX_ERR_INVALID_HANDLE)。
+                var exePath = FindUssApp();
+                var uiState = Dispatcher.Invoke(new Func<object[]>(() => new object[]
+                {
+                    _cboEncoder.SelectedIndex == 1 ? "nvenc"
+                        : _cboEncoder.SelectedIndex == 2 ? "qsv" : "auto",
+                    SelectedSecondary() != null ? SelectedSecondary().DeviceName : ""
+                }));
+                var choice = (string)uiState[0];
+                var monitor = (string)uiState[1];
+                var probe = EncoderProbe.Probe(exePath, choice, monitor);
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (probe.Ok && probe.Backend != null)
+                    {
+                        SetStatus(_statusEncoder,
+                            "可用: " + probe.Backend + (choice == "auto" ? " (自动)" : ""), true);
+                        Log.Info("编码器预检: {0} 可用 (NVENC={1}, QSV={2}, monitor={3})",
+                            probe.Backend, probe.NvencAvailable ? 1 : 0, probe.QsvAvailable ? 1 : 0,
+                            string.IsNullOrEmpty(monitor) ? "(未选)" : monitor);
+                    }
+                    else
+                    {
+                        SetStatus(_statusEncoder, EncoderProbe.HumanText(probe).Split('\n')[0], false);
+                        Log.Warn("编码器预检未通过: category={0} reason={1}",
+                            probe.Category, probe.Reason);
+                    }
+                }));
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("环境检测异常: {0}", ex.ToString());
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        SetStatus(_statusVdd, "检测异常 (见日志)", false);
+                        SetStatus(_statusAdb, "检测异常 (见日志)", false);
+                        SetStatus(_statusEncoder, "检测异常 (见日志)", false);
+                    }));
+                }
+            });
+        }
+
+        /// 「填充屏幕」特殊项 (分辨率下拉第一位): 切 VDD 分辨率到平板物理
+        /// 分辨率, 画面无黑边。平板物理分辨率取握手值 (2800x2000), 未知时用
+        /// 当前 VDD 模式兜底。与 --fill-mode 无关 (显示层比例由 CONFIG_VIDEO 下发)。
+        private const string kFillScreenItem = "填充屏幕";
+
+        private string _tabletResolution = "";   // 平板物理分辨率 "WxH" (握手上报, 预检暂取 VDD 当前值)
+
+        /// 分辨率候选 = 「填充屏幕」+ 所选显示器注册的 modes; 选中当前实际模式。
+        /// 注意: 下拉框只含副屏 (UI 过滤), 不能拿 SelectedIndex 直接索引 _monitors
+        /// (全量列表) — 用 DeviceName 匹配。
+        private MonitorInfo SelectedSecondary()
+        {
+            if (_monitors == null) return null;
+            var idx = _cboMonitor.SelectedIndex;
+            if (idx < 0) return null;
+            var secondary = _monitors.Where(m => !m.IsPrimary).ToList();
+            return (idx < secondary.Count) ? secondary[idx] : null;
+        }
+
+        private void RefreshResolutionOptions()
+        {
+            var mon = SelectedSecondary();
+            if (mon == null) return;
+
+            var current = mon.Mode; // "WxH@Hz"
+            var atIdx = current.IndexOf('@');
+            if (atIdx > 0) current = current.Substring(0, atIdx);
+
+            _cboResolution.Items.Clear();
+            _cboResolution.Items.Add(kFillScreenItem);
+            foreach (var r in MonitorPicker.EnumerateResolutions(mon.DeviceName))
+                _cboResolution.Items.Add(r);
+            var curIdx = _cboResolution.Items.IndexOf(current);
+            _cboResolution.SelectedIndex = curIdx >= 0 ? curIdx : 0;
+        }
+
+        /// 应用分辨率切换 (仅当选中的分辨率 != 当前模式)。
+        /// selResolution 由 UI 线程先取好传入, 本方法在后台任务调用。
+        /// 「填充屏幕」特殊项: 切到平板物理分辨率 (未握手上报时退化为当前模式)。
+        private bool ApplyResolutionIfNeeded(string selResolution)
+        {
+            var mon = SelectedSecondary();
+            if (mon == null) return true;
+            var sel = selResolution;
+            if (string.IsNullOrEmpty(sel)) return true;
+            if (sel == kFillScreenItem)
+            {
+                if (!string.IsNullOrEmpty(_tabletResolution)) sel = _tabletResolution;
+                else
+                {
+                    Log.Info("填充屏幕: 平板分辨率未知, 保持当前虚拟屏分辨率");
+                    return true;
+                }
+            }
+
+            var current = mon.Mode;
+            var atIdx = current.IndexOf('@');
+            if (atIdx > 0) current = current.Substring(0, atIdx);
+            if (sel == current) return true;
+
+            var wh = sel.Split('x');
+            int w, h;
+            if (wh.Length != 2 || !int.TryParse(wh[0], out w) || !int.TryParse(wh[1], out h))
+            {
+                Log.Warn("分辨率格式非法: {0}", sel);
+                return true; // 不阻塞投屏
+            }
+
+            string err;
+            Log.Info("切换虚拟屏分辨率: {0} -> {1}x{2}", current, w, h);
+            if (!MonitorPicker.SetResolution(mon.DeviceName, w, h, out err))
+            {
+                Log.Error("分辨率切换失败: {0}", err);
+                var retry = Dispatcher.Invoke(new Func<bool>(() =>
+                {
+                    var r = MessageBox.Show(this,
+                        "分辨率切换失败: " + err + "\n\n是否继续用当前分辨率启动投屏?",
+                        "分辨率切换失败", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                    return r == MessageBoxResult.Yes;
+                }));
+                return retry;
+            }
+
+            // 切换后等待系统稳定并刷新监视器信息。
+            // ChangeDisplaySettingsExW 同步且快; Sleep(800) 等 VDD 重新枚举。
+            // 本方法在 OnStartClick 的后台任务中调用 (见下), 不冻结 UI。
+            System.Threading.Thread.Sleep(800);
+            List<MonitorInfo> monitors;
+            VddManager.IsInstalled(out monitors);
+            _monitors = monitors;
+            Log.Info("分辨率已切换为 {0}x{1}", w, h);
+            return true;
+        }
+
+        private string FindUssApp()
+        {
+            // 控制软件与 uss_app.exe 同目录分发 (DESIGN §3)
+            var exeDir = AppDomain.CurrentDomain.BaseDirectory;
+            var candidates = new[]
+            {
+                Path.Combine(exeDir, "uss_app.exe"),
+                Path.Combine(exeDir, "..\\build\\bin\\uss_app.exe"),
+                @"D:\deepseekHarness_workspace\usb-second-screen\windows\build\bin\uss_app.exe" // 开发机
+            };
+            foreach (var c in candidates)
+                if (System.IO.File.Exists(c)) return System.IO.Path.GetFullPath(c);
+            return candidates[0]; // 不存在也返回, Probe 会给出明确错误
+        }
+
+        // ==================== 启动/停止 ====================
+
+        private void OnStartClick(object sender, RoutedEventArgs e)
+        {
+            SaveUiToSettings();
+
+            if (_monitors == null || !_monitors.Any(m => !m.IsPrimary))
+            {
+                MessageBox.Show(this, "未检测到虚拟显示器 (副屏)。\n\n"
+                    + "若尚未安装, 请点「安装虚拟显示器 (VDD)」;\n"
+                    + "若已安装, 在设备管理器中检查显示适配器是否被禁用。",
+                    "无法启动", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            // UI 线程先取齐全部 UI 状态 (后台线程禁止读控件)。
+            // 下拉框只含副屏, 用 SelectedSecondary() 按内容取, 勿用裸索引
+            var selMon = SelectedSecondary();
+            var monitor = selMon != null ? selMon.DeviceName : "";
+            var encoder = _cboEncoder.SelectedIndex == 1 ? "nvenc"
+                : _cboEncoder.SelectedIndex == 2 ? "qsv" : "auto";
+            var bitrate = _cboBitrate.SelectedItem as string ?? "40m";
+            var selResolution = _cboResolution.SelectedItem as string;
+
+            _btnStart.IsEnabled = false;
+            _btnStop.IsEnabled = false;
+            Log.Info("启动投屏: {0} bitrate={1} encoder={2}", monitor, bitrate, encoder);
+
+            // adb 检查 / 分辨率切换等阻塞操作全部放后台 (审查确认的 UI 冻结问题);
+            // 全路径必须恢复按钮, 否则异常会吞掉恢复代码导致按钮永久禁用
+            Task.Run(() =>
+            {
+                Exception taskError = null;
+                try
+                {
+                    var serials = AdbBridge.OnlineSerials();
+                    if (serials.Count == 0)
+                    {
+                        Log.Warn("无已授权 adb 设备, 启动中止");
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            MessageBox.Show(this, "没有已授权的平板设备。\n\n"
+                                + "请: 1) 用 USB 线连接平板  2) 平板开启 USB 调试  3) 弹窗点允许",
+                                "无法启动", MessageBoxButton.OK, MessageBoxImage.Warning);
+                            _btnStart.IsEnabled = true;
+                        }));
+                        return;
+                    }
+                    var serial = serials[0];
+
+                    // 先停旧投屏实例再切分辨率: VDD 被 uss_app 采集占用时
+                    // ChangeDisplaySettingsExW 会 DISP_CHANGE_FAILED (-1)。
+                    // Launcher.Start 内部也会 Stop, 但那发生在切换之后 (顺序bug)。
+                    _launcher.Stop();
+
+                    // 分辨率切换 (选了非当前模式才触发); 失败可继续或取消。
+                    // MessageBox 不能在后台线程弹: 用 Invoke 同步问询。
+                    var proceed = Dispatcher.Invoke(new Func<bool>(() =>
+                        ApplyResolutionIfNeeded(selResolution)));
+                    if (!proceed) return; // 用户取消: 按钮由 finally 路径恢复
+
+                    // 帧率跟随虚拟屏刷新率 (start.ps1 同款逻辑; 分辨率切换后需重查)
+                    List<MonitorInfo> monitorsNow;
+                    VddManager.IsInstalled(out monitorsNow);
+                    var mon = monitorsNow.Find(m => m.DeviceName == monitor)
+                              ?? monitorsNow.Find(m => !m.IsPrimary)
+                              ?? monitorsNow.FirstOrDefault();
+                    var fps = mon != null ? MonitorPicker.ParseRefreshHz(mon.Mode) : 60;
+                    Log.Info("目标分辨率模式: {0}, 帧率 {1} fps",
+                        mon != null ? mon.Mode : "未知", fps);
+
+                    var exePath = FindUssApp();
+                    string err;
+                    if (!_launcher.Start(exePath, monitor, fps, bitrate, encoder,
+                                         selResolution == kFillScreenItem,
+                                         serial, out err))
+                    {
+                        Log.Error("启动失败: {0}", err);
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            MessageBox.Show(this, "PC 端启动失败:\n" + err, "错误",
+                                MessageBoxButton.OK, MessageBoxImage.Error);
+                        }));
+                        return;
+                    }
+                    Log.Info("PC 端已启动, 等待隧道...");
+
+                    // 等 PC 端建立 adb reverse 隧道, 然后拉平板 App (start.ps1 顺序)
+                    var ok = _launcher.WaitForTunnel(serial, 20);
+                    if (ok)
+                    {
+                        Log.Info("隧道已建立, 启动平板 App...");
+                        AdbBridge.StartApp(serial);
+                        Log.Info("平板 App 已拉起");
+                    }
+                    else
+                    {
+                        Log.Warn("隧道 20s 未就绪 (进程存活={0}), 请查看日志", _launcher.IsRunning);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    taskError = ex;
+                    Log.Error("启动链异常: {0}", ex.ToString());
+                }
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _btnStart.IsEnabled = true;
+                    _btnStop.IsEnabled = _launcher.IsRunning;
+                    if (taskError != null)
+                    {
+                        MessageBox.Show(this, "启动过程出错:\n" + taskError.Message,
+                            "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }
+                }));
+            });
+        }
+
+        private void OnStopClick(object sender, RoutedEventArgs e)
+        {
+            _btnStop.IsEnabled = false;
+            _btnStart.IsEnabled = false;
+            Task.Run(() =>
+            {
+                try
+                {
+                    var serials = AdbBridge.OnlineSerials(10);
+                    if (serials.Count > 0) AdbBridge.StopApp(serials[0]);
+                }
+                catch { }
+                _launcher.Stop();
+                Log.Info("投屏已停止");
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _btnStart.IsEnabled = true;
+                    _btnStop.IsEnabled = false;
+                }));
+            });
+        }
+
+        // ==================== VDD 安装 ====================
+
+        private void OnInstallVddClick(object sender, RoutedEventArgs e)
+        {
+            var choice = MessageBox.Show(this,
+                "将打开虚拟显示器驱动 (VDD) 官方发布页。\n\n"
+                + "1. 下载最新驱动压缩包\n2. 解压并右键 .inf 选择「安装」\n\n"
+                + "(或点「是」自动下载并安装 — 需要联网, 安装时系统会弹一次管理员确认)",
+                "安装虚拟显示器", MessageBoxButton.YesNoCancel, MessageBoxImage.Information);
+
+            if (choice == MessageBoxResult.Cancel) return;
+            if (choice == MessageBoxResult.No)
+            {
+                VddManager.OpenDownloadPage();
+                return;
+            }
+
+            // 自动下载 + 安装 (后台)
+            _btnVdd.IsEnabled = false;
+            SetStatus(_statusVdd, "下载中...", false);
+            Task.Run(() =>
+            {
+                try
+                {
+                    var zip = VddManager.DownloadLatestZip(pct =>
+                        Dispatcher.BeginInvoke(new Action(() =>
+                            SetStatus(_statusVdd, "下载中 " + pct + "%", false))));
+                    Log.Info("VDD 下载完成: {0}", zip);
+                    Dispatcher.BeginInvoke(new Action(() => SetStatus(_statusVdd, "安装中 (请在弹窗确认)...", false)));
+
+                    string err;
+                    if (VddManager.InstallFromZip(zip, out err))
+                    {
+                        Log.Info("VDD 安装完成, 重新检测...");
+                        Dispatcher.BeginInvoke(new Action(RunPrecheckAsync));
+                    }
+                    else
+                    {
+                        Log.Error("VDD 安装失败: {0}", err);
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            SetStatus(_statusVdd, "安装失败 (详见日志)", false);
+                            MessageBox.Show(this,
+                                "自动安装失败: " + err + "\n\n"
+                                + "可手动安装: 打开官方下载页, 下载后右键 .inf 选择「安装」。\n"
+                                + "现在为您打开下载页。",
+                                "安装失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                            VddManager.OpenDownloadPage();
+                        }));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("VDD 下载失败: {0}", ex.Message);
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        SetStatus(_statusVdd, "下载失败 (无网络?)", false);
+                        MessageBox.Show(this,
+                            "下载失败: " + ex.Message + "\n\n"
+                            + "将打开官方下载页, 请手动下载安装。",
+                            "下载失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        VddManager.OpenDownloadPage();
+                    }));
+                }
+                finally
+                {
+                    Dispatcher.BeginInvoke(new Action(() => _btnVdd.IsEnabled = true));
+                }
+            });
+        }
+    }
+}

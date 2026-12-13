@@ -39,3 +39,4 @@ dist/*.png
 dist/
 tools/*.exe
 tools/*.png
+windows/ControlPanel/out/

@@ -17,7 +17,8 @@ namespace {
 constexpr uint16_t kHandshakeRequestLen  = 27;  // 1+1+4+4+4+1+4 + 4+4 (v0.4.1: 主屏尺寸)
 constexpr uint16_t kHandshakeResponseLen = 17;  // 1+1+1+4+4+4+1+1
 constexpr uint16_t kHeartbeatLen         = 9;   // 8+1
-constexpr uint16_t kVideoConfigLen       = 18;  // 4+4+4+4+1+1
+constexpr uint16_t kVideoConfigLen       = 18;  // 4+4+4+4+1+1 (v0.4.1 及之前)
+constexpr uint16_t kVideoConfigLenV2     = 19;  // v0.4.2: 尾部追加 fillMode (1B)
 constexpr uint16_t kVideoStatsLen        = 13;  // 4+4+1+4
 constexpr uint16_t kOrientationChangeLen = 10;  // 2+4+4
 constexpr uint16_t kStylusEventLen       = 34;  // 8+1+(6*4)+1
@@ -331,30 +332,46 @@ bool decodeHeartbeat(const uint8_t* data, size_t size, protocol::Heartbeat& out)
 // ==================== 视频配置 ====================
 
 std::vector<uint8_t> encodeVideoConfig(const protocol::VideoConfig& msg) {
+    // v0.4.2: 发送新格式 (19B, 含 fillMode)。旧平板端按 18B 校验会拒收 ——
+    // 线上不存在"PC 新/平板旧"的组合无法工作的场景: 平板端解码同样做了
+    // 18B/19B 双长度兼容 (见 ProtocolCodec.kt decodeVideoConfig)。
     std::vector<uint8_t> body;
-    body.reserve(kVideoConfigLen);
+    body.reserve(kVideoConfigLenV2);
     putU32LE(body, msg.width);
     putU32LE(body, msg.height);
     putU32LE(body, msg.bitrate);
     putU32LE(body, msg.fps);
     putU8(body, msg.codec);
     putU8(body, msg.lowLatency);
+    putU8(body, msg.fillMode);
     return makeCtrlFrame(CtrlMsgType::CONFIG_VIDEO, body);
 }
 
 bool decodeVideoConfig(const uint8_t* data, size_t size, protocol::VideoConfig& out) {
-    if (!beginCtrlFrame(data, size, CtrlMsgType::CONFIG_VIDEO, kVideoConfigLen)) {
+    // 双长度兼容: 18B = v0.4.1 旧格式 (fillMode 默认 FILL), 19B = v0.4.2 新格式
+    if (!beginCtrlFrame(data, size, CtrlMsgType::CONFIG_VIDEO, kVideoConfigLen) &&
+        !beginCtrlFrame(data, size, CtrlMsgType::CONFIG_VIDEO, kVideoConfigLenV2)) {
         return false;
     }
     out.header.type = static_cast<uint8_t>(CtrlMsgType::CONFIG_VIDEO);
-    out.header.length = kVideoConfigLen;
+    const uint16_t payloadLen = (size >= sizeof(protocol::CtrlHeader) + kVideoConfigLenV2 &&
+                                 data[0] == static_cast<uint8_t>(CtrlMsgType::CONFIG_VIDEO))
+                                    ? kVideoConfigLenV2 : kVideoConfigLen;
+    out.header.length = payloadLen;
+    out.fillMode = 1;  // 旧格式默认: FILL 铺满 (历史行为)
     size_t offset = sizeof(protocol::CtrlHeader);
-    return getU32LE(data, size, offset, out.width) &&
-           getU32LE(data, size, offset, out.height) &&
-           getU32LE(data, size, offset, out.bitrate) &&
-           getU32LE(data, size, offset, out.fps) &&
-           getU8(data, size, offset, out.codec) &&
-           getU8(data, size, offset, out.lowLatency);
+    if (!getU32LE(data, size, offset, out.width) ||
+        !getU32LE(data, size, offset, out.height) ||
+        !getU32LE(data, size, offset, out.bitrate) ||
+        !getU32LE(data, size, offset, out.fps) ||
+        !getU8(data, size, offset, out.codec) ||
+        !getU8(data, size, offset, out.lowLatency)) {
+        return false;
+    }
+    if (payloadLen == kVideoConfigLenV2) {
+        getU8(data, size, offset, out.fillMode);
+    }
+    return true;
 }
 
 // ==================== 解码统计 (A6 延迟标定) ====================
