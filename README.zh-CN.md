@@ -4,6 +4,8 @@
 
 通过一根 USB 数据线将 Android 平板变为 Windows 电脑的有线扩展显示器——全程只走 USB 数据线，无需 Wi-Fi、无需在同一局域网，支持高刷（实测 90 fps）、同帧鼠标指针合成、动态码率/帧率调节。
 
+**v0.4 新增图形控制面板**：双击 `UssControlPanel.exe` 即可完成环境检测、分辨率切换、编码器选择与一键投屏，无需命令行。
+
 ---
 
 ## 一、运行条件（开始前请确认）
@@ -11,78 +13,70 @@
 | 项目 | 要求 | 说明 |
 |---|---|---|
 | **Windows 电脑** | Windows 10 / 11 (x64) | 需要管理员权限安装一次虚拟显示器驱动 |
-| **电脑显卡** | **NVIDIA 独立显卡** (GTX 10 系列及以上) | 目前仅支持 NVIDIA NVENC 硬件编码 |
-| **Android 平板** | Android 8.0+ (API 26+)，支持 H.265 硬解 | 绝大多数主流平板均支持 |
+| **电脑显卡** | NVIDIA 独立显卡（GTX 10 系列及以上）**或** Intel 核显（纯核显输出模式） | NVENC + Intel oneVPL 双编码后端；**AMD 不支持** |
+| **Android 平板** | Android 8.0+ (API 26+)，支持 H.265 硬解 | 大多数主流平板均支持；H.265 不可用时自动降级 H.264 |
 | **USB 线材** | **支持数据传输的 USB 线**（推荐 USB 3.0+） | 仅充电线无法识别设备；建议直插电脑主板/机身接口 |
-| **ADB 工具** | `adb.exe` | 来自 [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools)（解压即用） |
+| **ADB 工具** | `adb.exe` | 来自 [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools)（解压后放到 uss_app.exe 旁，或由控制面板自动识别） |
+
+### 编码器选择说明
+
+| 显卡场景 | 推荐设置 |
+|---|---|
+| NVIDIA 独显（含双卡笔记本混合输出） | 「自动」或「独显 NVIDIA」 |
+| 纯核显笔记本 / 双卡切换到「集显输出」 | 「核显 Intel」（需较新的 Intel 驱动） |
+| 双卡机器强制选核显 | 不可用（画面在 N 卡上，跨卡拷贝未实现），控制面板会给出指引 |
+| AMD 显卡 | 不支持 |
 
 ---
 
-## 二、普通用户快速上手（无需编译，4 步搞定）
+## 二、普通用户快速上手（图形界面，推荐）
 
-> 从本仓库右侧 **[Releases](https://github.com/hello12-star/usb-second-screen/releases)** 下载最新压缩包 `usb-second-screen-v*.zip` 并解压到任意英文路径（例如 `D:\usb-second-screen`）。
+> 从本仓库右侧 **[Releases](https://github.com/hello12-star/usb-second-screen/releases)** 下载最新压缩包 `usb-second-screen-v*.zip` 并解压到任意英文路径。
 
-### 第 1 步：安装并配置虚拟显示器 (VDD)
+### 第 1 步：安装虚拟显示器 (VDD)
 
-Windows 本身不会凭空多出一块屏幕，需要安装开源虚拟显示器驱动：
-
-1. 前往 **[Virtual-Display-Driver (VDD)](https://github.com/VirtualDrivers/Virtual-Display-Driver)** 官方 Releases 下载并安装驱动。
-2. 安装后打开 **设备管理器**（`Win + X` → 设备管理器）→ 展开 **「显示适配器」**，确认 **Virtual Display Driver** 已启用（没有感叹号或向下箭头）。
-3. **设为扩展模式（关键）**：右键桌面 → **显示设置** → 选中多出来的第 2 块屏幕 → 多显示器下拉选择 **「扩展这些显示器」**。
-4. **匹配平板分辨率（消除黑边或拉伸）**：在显示设置中将虚拟屏分辨率设为平板物理分辨率（如 `2800×2000` 或 `2560×1600`）。
-   - *进阶（启用 90 Hz / 120 Hz 高刷）*：编辑 `C:\VirtualDisplayDriver\vdd_settings.xml`，添加 `<resolution><width>2800</width><height>2000</height><refresh_rate>90</refresh_rate></resolution>`，在设备管理器禁用再启用 VDD 驱动，随后在「高级显示设置」中选择 90 Hz。
+1. 双击 **`UssControlPanel.exe`**（首次运行 Windows SmartScreen 可能提示——点「更多信息」→「仍要运行」，见 FAQ）。
+2. 若「虚拟显示器」状态灯为红色，直接点 **「安装虚拟显示器 (VDD)...」** 按钮：自动从官方 GitHub 下载并安装（需联网 + 一次管理员确认）；或手动到 [VDD 官方 Releases](https://github.com/VirtualDrivers/Virtual-Display-Driver) 下载安装。
+3. 安装后在 **显示设置** 中把虚拟屏设为 **「扩展这些显示器」**。
+   - *进阶（90/120 Hz 高刷）*：编辑 `C:\VirtualDisplayDriver\vdd_settings.xml` 添加对应分辨率与刷新率，设备管理器禁用再启用 VDD 驱动。
 
 ### 第 2 步：平板开启 USB 调试并安装 App
 
-1. **开启 USB 调试**：
-   - 平板进入 **设置 → 关于本机（版本信息）** → 连续点击 **「版本号」7 次** 开启开发者模式。
-   - 返回 **设置 → 系统 → 开发者选项** → 打开 **「USB 调试」**。
-2. **授权电脑**：用 USB 数据线连接平板和电脑，平板弹出「是否允许 USB 调试？」时，勾选 **「始终允许」** 并点击 **「允许」**。
-3. **关闭后台限制（重要）**：在平板 **设置 → 电池 / 应用管理 → USB Second Screen** 中开启 **允许后台运行 / 自启动**，防止系统几分钟后自动杀掉投屏服务。
-4. **安装 APK**：
-   - 将压缩包里的 `USBSecondScreen-debug.apk` 传到平板点击安装；
-   - 或在电脑命令行直接让脚本自动安装（见第 3 步 `-ApkPath` 参数）。
+1. **开启 USB 调试**：设置 → 关于本机 → 连点「版本号」7 次 → 开发者选项 → 打开「USB 调试」。
+2. **授权电脑**：USB 线连接后，平板弹窗勾选「始终允许」并点「允许」。
+3. **关闭后台限制**：设置 → 电池 / 应用管理 → USB Second Screen → 允许后台运行 / 自启动。
+4. **安装 APK**：把压缩包里的 `USBSecondScreen.apk` 传到平板安装（或首次投屏时按第 3 步自动安装）。
 
-### 第 3 步：一键启动投屏
+### 第 3 步：一键投屏
 
-在解压目录打开 PowerShell 运行：
+在控制面板中：
 
-```powershell
-# 首次运行（未安装时自动装 APK；帧率自动跟随虚拟屏刷新率, 40 Mbps）
-.\tools\start.ps1 -ApkPath .\USBSecondScreen-debug.apk
+1. 确认三个状态灯（虚拟显示器 / 平板 / 编码器）全绿；
+2. 参数区选择显示器与分辨率（**「填充屏幕」** = 自动切到平板物理分辨率，画面无黑边）、编码器、码率（高分辨率建议 40m 起步）；
+3. 点 **「启动投屏」**——分辨率切换会弹一次 UAC 确认，之后画面自动出现在平板上。
+4. 停止：点「停止」，或平板端设置面板选「断开连接」。
 
-# 日常启动（帧率跟随虚拟屏, 40 Mbps, 保持当前虚拟屏分辨率）
-.\tools\start.ps1
-```
+### 第 4 步：平板端设置
 
-看到 `=== 启动成功 ===` 且平板显示出扩展桌面即成功！
-
-#### 常用启动参数
-
-| 参数 | 默认值 | 说明 |
-|---|---|---|
-| `-Fps` | `0`（跟随虚拟屏） | 目标帧率；`0` = 使用虚拟屏当前刷新率（如 `-Fps 60` / `-Fps 90` / `-Fps 120`） |
-| `-Bitrate` | `40m` | 目标初始码率（支持 `20m`、`40m`、`60m` 等） |
-| `-Width` / `-Height` | `0`（不修改） | 显式切换虚拟屏分辨率，例如 `-Width 2800 -Height 2000` |
-| `-NoCursor` | 关闭 | 禁用光标合成（仅画面传输） |
-| `-MonitorName` | 自动识别副屏 | 显式指定虚拟屏，例如 `-MonitorName DISPLAY18` |
-| `-Serial` | 自动选首台 | 多台 Android 设备连接时指定序列号 |
-| `-ApkPath` | 空 | 平板未装 App 时自动通过 `adb install -r` 安装 |
-| `-AdbPath` | 自动搜索 | 显式指定 `adb.exe` 路径 |
-
-### 第 4 步：日常使用与停止
-
-- **把窗口移到平板**：鼠标直接把窗口拖过屏幕边缘即可，或选中窗口按快捷键 **`Win + Shift + ← / →`** 一键跨屏移动。
-- **平板端实时设置**：点击屏幕右上角半透明 **「设置」** 按钮（或未连接时底部状态栏的「设置」），可查看实时分辨率/fps/编码/解码延迟，并动态切换 **目标码率（10–80 Mbps）**、**请求刷新关键帧 (IDR)** 或断开。弹窗会同时显示 **目标码率** 与 **当前生效码率**——链路或解码受限时，生效值会被 PC 端自适应下调。帧率在 PC 端通过 `-Fps` 配置，始终与虚拟屏实际刷新率一致。
-- **停止投屏**：
-  ```powershell
-  .\tools\stop.ps1
-  ```
-  *(也可在系统托盘/命令行结束，建议用 `stop.ps1` 一并清理 `adb reverse` 端口映射。)*
+投屏中点击屏幕右上角「设置」按钮：查看流信息、开关实时帧率角标、应急「请求刷新画面」、断开连接。
 
 ---
 
-## 三、技术架构与实测性能
+## 三、命令行入口（调试用）
+
+`tools/start.ps1` 保留为调试入口（GUI 已覆盖其全部功能）：
+
+```powershell
+.\tools\start.ps1 -ApkPath .\USBSecondScreen.apk   # 首次（自动装 APK）
+.\tools\start.ps1                                   # 日常启动
+.\tools\stop.ps1                                    # 停止并清理
+```
+
+常用参数：`-Fps 0`（跟随虚拟屏刷新率）、`-Bitrate 40m`、`-Width/-Height`（切分辨率）、`-Serial`（多设备指定）、`-MonitorName`（显式指定虚拟屏）。完整参数见 `tools/start.ps1` 头部注释。
+
+---
+
+## 四、技术架构与实测性能
 
 ```
 Windows 端                                                   Android 端
@@ -90,20 +84,17 @@ Windows 端                                                   Android 端
 Virtual Display Driver (VDD 虚拟显示器)
   │
   ▼
-DXGI Desktop Duplication 采集 (Per-Monitor V2 DPI + GPU 光标合成)
+DXGI Desktop Duplication 采集 (GPU 光标合成)
   │  ID3D11Texture2D (零拷贝)
   ▼
-NVIDIA NVENC (H.265 / HEVC CBR, 低延迟 P1 预设)
-  │
+编码后端: NVIDIA NVENC / Intel oneVPL (H.265 CBR, 低延迟)
+  │         (H.265 不可用自动降级 H.264)
   ▼
 TCP (127.0.0.1:27183 视频 / 27184 控制)
   └──── USB 数据线 (adb reverse 隧道) ────▶ MediaCodec 硬解 ──▶ SurfaceView (横屏全屏)
 ```
 
-> **为什么用 ADB 隧道而不是 USB AOA？**
-> Android 设备插入 Windows 后会自动绑定 MTP/WPD 驱动（实测 `WUDFWpdMtp`），导致 `WinUsb_Initialize` 返回 `ERROR_NOT_SUPPORTED (50)`。`adb reverse` 隧道直接在 USB 会话内转发本地 TCP，无需替换驱动，也不影响正常 MTP 传文件。历史 AOA 参考代码保留在仓库中但默认未启用。
-
-### 实测延迟（2800×2000 @ 60 fps, H.265 40 Mbps CBR, RTX 4060 Laptop → OPPO Pad 3）
+### 实测延迟（RTX 4060 Laptop → OPPO Pad 3, 2800×2000 @ 60 fps, H.265 40 Mbps CBR）
 
 | 分段 | 实测耗时 |
 |---|---|
@@ -112,26 +103,30 @@ TCP (127.0.0.1:27183 视频 / 27184 控制)
 | Android 解码段（MediaCodec 硬解 + Surface 渲染） | P50: 36–42 ms / P95: 54–63 ms |
 | **端到端估计总延迟** | **P50: ~46–56 ms / P95: ~64–77 ms** |
 
+Intel 核显（oneVPL，纯核显输出模式）端到端 P50 ~61 ms，与 NVENC 基线处于同一量级。
+
 ### 能力矩阵
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | 有线扩展显示 (Windows → Android) | ✅ 支持 | 锁定横屏显示 |
-| 硬件编解码 | ✅ 支持 | NVIDIA NVENC H.265/HEVC → Android MediaCodec |
-| 鼠标指针同帧合成 | ✅ 支持 | Per-Monitor V2 DPI 对齐，拖动/跨屏无残留，反色光标白心黑边 |
-| 自适应码率与端到端延迟观测 | ✅ 支持 | 基于 `VIDEO_STATS` 与心跳 RTT 回显自动调节 |
-| 平板端实时设置面板 | ✅ 支持 | 查看流信息、目标码率与当前生效码率（10–80 Mbps）、IDR 刷新、断开（Hz 在 PC 端配置） |
-| 断线自动重连 & 多设备指定 | ✅ 支持 | 自动重建隧道与握手；支持 `-Serial` |
-| 音频 / 键盘 / 手写笔转发 | ❌ 不支持 | — |
-| 竖屏 / 自动旋转 / Intel QSV / AMD AMF | ❌ 不支持 | — |
+| 图形控制面板 | ✅ 支持 | 环境预检 / VDD 一键安装 / 分辨率切换 / 编码器选择 |
+| 硬件编解码 | ✅ 支持 | NVENC + Intel oneVPL 双后端，H.265 → H.264 自动降级 |
+| 鼠标指针同帧合成 | ✅ 支持 | 拖动/跨屏无残留 |
+| 画面填充模式 | ✅ 支持 | PC 端下发 FILL（铺满）/ FIT（letterbox） |
+| 自适应码率与延迟观测 | ✅ 支持 | 基于 VIDEO_STATS 与心跳 RTT 自动调节 |
+| 不兼容设备提示 | ✅ 支持 | 解码失败分类提示 + 一键复制诊断信息 |
+| 平板端实时设置 | ✅ 支持 | 流信息 / 帧率角标 / IDR 刷新 / 断开 |
+| 音频 / 触摸 / 键盘 / 手写笔转发 | ❌ 不支持 | — |
+| 竖屏 / 自动旋转 / AMD | ❌ 不支持 | — |
 
 ---
 
-## 四、从源码构建（开发者）
+## 五、从源码构建（开发者）
 
 ### Windows 端 (`uss_app.exe`)
 
-需要 CMake 3.20+ 与 C++17 工具链（MSVC 或 MinGW-w64 x64）。仓库已内置 NVENC 头文件（`third_party/nvenc12`），无需额外下载 NVIDIA Video Codec SDK。
+需要 CMake 3.20+ 与 C++17 工具链（MSVC 或 MinGW-w64 x64）。仓库已内置 NVENC 头文件与 oneVPL API 头（`third_party/`）。
 
 ```powershell
 cmake -B windows/build -S windows
@@ -139,40 +134,60 @@ cmake --build windows/build --config Release
 # 产物: windows/build/bin/uss_app.exe
 ```
 
-### Android 端 (`app-debug.apk`)
+### 控制面板 (`UssControlPanel.exe`)
 
-需要 Android SDK 与 **JDK 17 或 JDK 21**（不支持 JDK 25，Gradle 内嵌 Kotlin 编译器会报错）。
+零依赖构建（系统自带 .NET Framework 4.8 csc 直编，无 VS 要求）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File windows\ControlPanel\build.ps1
+# 产物: windows/ControlPanel/out/UssControlPanel.exe + UssModeSet.ps1
+```
+
+### Android 端
+
+需要 Android SDK 与 **JDK 17 或 JDK 21**。Release 签名经 `KEYSTORE_FILE/KEYSTORE_PASS` 环境变量注入（keystore 不进仓库）：
 
 ```powershell
 cd android
-.\gradlew.bat assembleDebug --console=plain "-Dorg.gradle.java.home=C:\path\to\jdk-21"
-# 产物: android/app/build/outputs/apk/debug/app-debug.apk
+.\gradlew.bat assembleDebug   # 调试 APK
+# release: 先设置 KEYSTORE_* 环境变量, 再 .\gradlew.bat assembleRelease
 ```
 
 ---
 
-## 五、常见问题 (FAQ)
+## 六、常见问题 (FAQ)
 
+- **双击 `UssControlPanel.exe` 弹「Windows 已保护你的电脑」(SmartScreen)**：
+  程序未做代码签名（个人项目）。点 **「更多信息」→「仍要运行」** 即可；校验来源请认准本仓库官方 Releases 页。
 - **提示「未找到虚拟显示器 (副屏)」**：
-  检查设备管理器 → 显示适配器中 Virtual Display Driver 是否被禁用；或用 `-MonitorName DISPLAYx` 显式指定。
-- **端口占用 / bind 失败 (`127.0.0.1:27183` / `27184`)**：
-  先运行 `.\tools\stop.ps1` 清理残留进程和 `adb reverse` 规则，再重试。
+  控制面板点「安装虚拟显示器 (VDD)」；或设备管理器 → 显示适配器检查 VDD 是否被禁用。
+- **分辨率切换弹 UAC**：正常行为。VDD 26.12.x + Win11 25H2 下模式切换需要管理员权限，每次实际切换分辨率弹一次；同分辨率不弹。
+- **编码器状态灯红色**：
+  - 「NVENC 不可用」→ 更新 NVIDIA 驱动；
+  - 双卡机器 + 核显 → 看弹窗指引（更新 N 卡驱动或切「集显输出」模式）；
+  - **AMD 显卡不支持，无可用编码后端**。
+- **平板黑屏 / 提示「暂未兼容此设备」**：
+  平板缺少可用的视频硬解码器（H.265/H.264 均不可用）。弹窗内可一键复制诊断信息，连同设备型号发至反馈邮箱 **3155662422@qq.com**。
+- **端口占用 / bind 失败 (`127.0.0.1:27183`/`27184`)**：
+  运行 `.\tools\stop.ps1` 清理残留，再重试。
 - **一直卡在「连接中」/ 超时**：
-  执行 `adb reverse --list` 确认输出包含 `tcp:27183` 与 `tcp:27184`；确保平板未开启省电杀后台。
-- **`adb devices` 显示 `unauthorized` 或超时僵死**：
-  - `unauthorized`：解锁平板并点击「允许 USB 调试」。
-  - `adb` 无响应/超时：通常是 Windows 下 `%TEMP%\adb.log` 损坏导致 daemon 无法启动，`start.ps1` 已自动执行清理 `adb.exe` + 删除日志 + 重启。
-- **NVENC 初始化报错误码 `14` 或 `15` (`NV_ENC_ERR_INVALID_VERSION`)**：
-  `third_party/nvenc12` 对应 SDK 12.x（实测兼容驱动 566.36+）。如遇版本不匹配请升级 NVIDIA 显卡驱动，或编译时传入 `-DUSS_NVENC_SDK_DIR`。
-- **启动即报错退出或黑屏（HDR 相关）**：
-  目前管线要求 `B8G8R8A8_UNORM`，请在 **Windows 设置 → 系统 → 显示** 中关闭虚拟屏的 HDR。
+  执行 `adb reverse --list` 确认含 `tcp:27183` 与 `tcp:27184`；确保平板未开启省电杀后台。
+- **`adb` 无响应/超时僵死**：
+  任务管理器结束 `adb.exe`、删除 `%TEMP%\adb.log`，再重试（GUI 重新检测会自动重启 daemon）。
+- **启动即报错或黑屏（HDR 相关）**：
+  管线要求 `B8G8R8A8_UNORM`，请在显示设置中关闭虚拟屏的 HDR。
 
 ---
+
+## 反馈
+
+问题与建议请发邮件至 **3155662422@qq.com**（附控制面板「运行日志」或平板端诊断信息）。
 
 ## 依赖与开源许可
 
 | 组件 | 许可证 | 用途 |
 |---|---|---|
-| [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | MIT | 外部虚拟显示器驱动（不随仓库分发） |
+| [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | MIT | 外部虚拟显示器驱动（不随仓库分发，控制面板一键安装） |
 | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT | 内置 NVENC 头文件（`third_party/nvenc12`） |
-| Windows SDK | — | D3D11、DXGI、D3DCompiler、Winsock2（参考实现还链接了 WinUSB/SetupAPI） |
+| [oneVPL API headers](https://github.com/oneapi-src/oneVPL) | MIT | 内置 Intel oneVPL 头文件（`third_party/onevpl`） |
+| Windows SDK | — | D3D11、DXGI、MF、Winsock2 |

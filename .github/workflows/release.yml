@@ -28,6 +28,26 @@ jobs:
           name: win-bin
           path: stage/uss_app.exe
 
+  build-gui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # GUI 用系统自带 .NET Framework 4.8 csc.exe 直编 (无 VS 依赖, 见 build.ps1)
+      # CI runner 自带 .NET Framework 4.x, csc 位于 Framework64\v4.0.30319
+      - name: Build ControlPanel
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows/ControlPanel/build.ps1
+      - name: Stage GUI binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage-gui | Out-Null
+          Copy-Item windows/ControlPanel/out/UssControlPanel.exe stage-gui/
+          Copy-Item windows/ControlPanel/out/UssModeSet.ps1 stage-gui/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-bin
+          path: stage-gui/*
+
   build-android:
     runs-on: ubuntu-latest
     steps:
@@ -37,16 +57,37 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build Debug APK
+      - name: Decode release keystore
+        # keystore 以 base64 存于 secret KEYSTORE_BASE64 (不进仓库);
+        # 未配置时跳过签名, Release 退回 debug APK (编译验证用)
+        if: ${{ env.KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/uss-release.keystore" >> "$GITHUB_ENV"
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/uss-release.keystore"
+      - name: Build signed release APK
+        if: ${{ env.KEYSTORE_FILE != '' }}
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+          KEYSTORE_KEYPASS: ${{ secrets.KEYSTORE_KEYPASS }}
+        working-directory: android
+        run: chmod +x gradlew && ./gradlew assembleRelease --console=plain
+      - name: Build debug APK (fallback, no keystore)
+        if: ${{ env.KEYSTORE_FILE == '' }}
         working-directory: android
         run: chmod +x gradlew && ./gradlew assembleDebug --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
   release:
-    needs: [ build-windows, build-android ]
+    needs: [ build-windows, build-gui, build-android ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,12 +97,23 @@ jobs:
           path: package
       - uses: actions/download-artifact@v4
         with:
+          name: gui-bin
+          path: package
+      - uses: actions/download-artifact@v4
+        with:
           name: android-apk
           path: package
       - name: Assemble release zip
+        # 发布包布局 (交接文档): GUI exe + UssModeSet.ps1 + uss_app.exe 同目录;
+        # uss_app.exe 旁需 mingw 运行时 DLL (CI 用 MSVC 无此依赖, 发行说明注明)
         run: |
           cp tools/start.ps1 tools/stop.ps1 README.md README.zh-CN.md LICENSE NOTICE package/
-          mv package/app-debug.apk package/USBSecondScreen-debug.apk
+          if [ -f package/app-release.apk ]; then
+            mv package/app-release.apk package/USBSecondScreen.apk
+            rm -f package/app-debug.apk
+          else
+            mv package/app-debug.apk package/USBSecondScreen-debug.apk
+          fi
           cd package && zip -r "../usb-second-screen-${GITHUB_REF_NAME}.zip" .
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

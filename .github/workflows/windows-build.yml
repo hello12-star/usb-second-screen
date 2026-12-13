@@ -27,3 +27,20 @@ jobs:
             windows/build/bin/Release/uss_app.exe
             windows/build/bin/uss_app.exe
           if-no-files-found: error
+
+  build-gui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # WPF GUI: csc 直编 (.NET Framework 4.8, 无 VS 依赖)
+      - name: Build ControlPanel
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows/ControlPanel/build.ps1
+
+      - name: Upload GUI exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: uss-controlpanel
+          path: windows/ControlPanel/out/UssControlPanel.exe
+          if-no-files-found: error

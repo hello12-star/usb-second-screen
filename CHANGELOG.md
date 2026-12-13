@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.4.0] - 2026-12-13
+
+### Added
+- **Graphical control panel** (`UssControlPanel.exe`, .NET Framework 4.8, zero dependencies): environment precheck lights (VDD / adb / encoder deep probe), one-click VDD driver install from official releases, VDD resolution switching with a "Fill screen" preset, encoder / bitrate selection, one-click streaming.
+- **Intel iGPU encoding backend** (oneVPL, system-shipped `libvpl.dll`): iGPU-only laptops and dual-GPU machines in "iGPU output" mode are now supported; `--encoder auto|nvenc|qsv`.
+- **H.264 runtime fallback**: tablets whose HEVC decoder fails at runtime send `CODEC_FALLBACK` (0x34) and the PC rebuilds its encoder as H.264 without dropping the session; handshake-level fallback (reporting H.265-unsupported) was already automatic.
+- **Incompatible-device dialog**: categorized decoder errors; a final "not yet compatible" dialog shows device model / Android version / error and offers one-click diagnostics copy plus the feedback email.
+- **Fill mode driven from the PC** (`CONFIG_VIDEO` 18B→19B, backward compatible): FILL (stretch) vs FIT (letterbox).
+- **GPU environment guidance**: dual-GPU machines with broken NVENC get actionable advice (update driver / switch to iGPU output mode).
+- **Tablet FPS badge** with a persistent settings toggle (stage zero).
+- **Release signing**: APK signed with a fixed release keystore injected via `KEYSTORE_*` env vars; CI (`release.yml`) now packages the control panel and signed APK into the release zip.
+
+### Fixed
+- **Black screen at session start**: static frames are no longer skipped within 2 s of session start (VDD desktop rendering lag caused a black tablet screen until mouse movement).
+- **VDD resolution switching on Windows 11 25H2 + VDD 26.12.3**: mode changes are gated by the host process and admin rights; the panel delegates to an elevated PowerShell child process (one UAC prompt per actual switch).
+- **Silent decoder degradation**: internal HEVC→AVC candidate fallback did not notify the PC, which kept sending HEVC to an AVC decoder (guaranteed corruption). The service now detects `activeMime` mismatch and sends CODEC_FALLBACK.
+- **Stability review fixes** (adversarially verified): data race on `videoCodec_` (now atomic); check-then-act race in the tablet fallback flag; fallback state reset on reconnect (previously a permanent-corruption loop); encoder-rebuild failure after codec fallback now retries the previous codec instead of dying; GUI single-instance guard; AOA demux table updated to dual-length entries; several start-chain failure paths made observable and recoverable.
+
+### Notes
+- AMD GPUs remain unsupported. Audio / touch / keyboard / stylus forwarding remain out of scope.
+
 ## [v0.3.4] - 2026-12-10
 
 ### Fixes

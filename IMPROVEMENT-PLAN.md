@@ -189,3 +189,31 @@ B1 → B2 → B3 → B4 → B5 → B6（Release v0.2.0）
 2. **CI 构建与本机差异**: 本机构建产物（`windows/build/`）与 CI 环境编译器版本不同，合并前以 CI 绿为准。
 3. **开源后支持成本**: issue 需求日志定位，FAQ 与 issue 模板要先行；控制通道无认证的本地威胁模型在 SECURITY.md 中写明，避免被当漏洞报告。
 4. **协议变更纪律**: A3/A4/A6 均涉及线格式或语义，任一改动必须同步 `protocol/uss_protocol.h`、`windows/transport/protocol_codec.{h,cpp}`、`android/.../ProtocolCodec.kt` 三端，并更新 `PC_CTRL_PAYLOAD_LENGTHS`（如启用 VIDEO_STATS 需评估其是否进 AOA 解复用白名单——ADB 双通道下无此约束）。
+
+---
+
+## 6. Phase D — v0.4 泛化改造（2026-12-12 ~ 12-13）
+
+> 目标: 从「作者自用（N 卡 + OPPO Pad 3）」泛化为「广大笔记本 + 平板」。
+> 设计与实施记录见 `DESIGN-v0.4.md`（§9 决策记录、§10 阶段实施记录）。
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| D1 编码器抽象 IEncoder | ✅ 已完成（2026-12-12） | NVENC 迁移为 `NvencBackend`，新增 Intel oneVPL 后端（MFT 路线放弃，原因见 DESIGN §10）；NVENC 真机回归无退化 |
+| D2 WPF 控制软件 | ✅ 已完成（2026-12-13，7ea2e66） | 环境预检 / VDD 一键安装 / 分辨率切换（powershell 提权委托）/ 编码器选择 / 一键投屏；真机验收通过 |
+| D3 GPU 环境检测与指引 | ✅ 已完成（2026-12-13，c2ae322） | 双卡 + NVENC 失败给操作级指引（更新驱动 / 切集显输出） |
+| D4 填充模式 PC 端下发 | ✅ 已完成（2026-12-13） | CONFIG_VIDEO 18B→19B（fillMode），三端同步，真机验证 |
+| D5 平板兼容报错 + H.264 回退 | ✅ 已完成（2026-12-13，c4b6565/f114b15） | CODEC_FALLBACK (0x34) 运行时降级 + 三层分类 + 「暂未兼容」Dialog；4 项验收全过（调试变体模拟解码器缺失） |
+| D6 多维稳定性审查修复 | ✅ 已完成（2026-12-13，ec2c0cb/d1763e3） | 4 维度对抗审查确认 7 缺陷全修（含 2 条数据竞争）；审查记录见项目记忆 |
+| D7 release keystore | ✅ 已完成（2026-12-13） | `KEYSTORE_FILE/PASS/ALIAS` 环境变量注入 signingConfig，keystore 不进仓库（gitignore）；本机验证 release APK 签名有效 |
+| D8 CI 打包 ControlPanel + release 签名 APK | ✅ 已完成（2026-12-13） | release.yml 三 job（C++/GUI/APK）+ 发布包布局更新；windows-build.yml 增加 GUI 编译验证。**CI 绿灯未验证**（需 push tag 触发） |
+| D9 双语文档 + FAQ | ✅ 已完成（2026-12-13） | README/README.zh-CN 重写：GUI 主入口、编码器矩阵（AMD 不支持）、SmartScreen/UAC/兼容报错 FAQ、反馈邮箱 |
+| D10 发布 tag | ⬜ 待用户执行 | push tag `v0.4.0` 触发 release.yml → GitHub Release 自动打包 |
+
+**发布包内容**（release.yml Assemble release zip）：`UssControlPanel.exe` + `UssModeSet.ps1` + `uss_app.exe` + `USBSecondScreen.apk`（签名版）+ start/stop.ps1 + 双语 README。注意 CI 用 MSVC 无 mingw 运行时依赖；若切回 MinGW 构建，发布包需补 `libgcc_s_seh-1/libstdc++-6/libwinpthread-1` DLL（缺了报 0xC0000139）。
+
+**keystore secret 配置（GitHub 仓库 Settings → Secrets）**：
+- `KEYSTORE_BASE64` = keystore 文件的 base64（`base64 -w0 uss-release.keystore`）
+- `KEYSTORE_PASS` / `KEYSTORE_KEYPASS` / `KEYSTORE_ALIAS`
+
+**遗留（不阻塞发布）**: VDD 一键安装按钮未实测（用户已装驱动）；UssModeLib.cs 与内嵌 base64 库无自动同步机制；错误分类三套体系待收敛；平板诊断信息不含 PC 端日志。

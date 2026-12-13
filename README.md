@@ -4,6 +4,8 @@ English | [简体中文](README.zh-CN.md)
 
 Turn an Android tablet into a wired extended monitor for Windows over a single USB cable — no Wi-Fi, no local network required. Supports high refresh rate (90 fps tested), synchronized cursor composition, adaptive bitrate, and in-app settings.
 
+**New in v0.4: graphical control panel** — double-click `UssControlPanel.exe` for environment precheck, resolution switching, encoder selection and one-click streaming. No command line needed.
+
 ---
 
 ## 1. Requirements
@@ -11,117 +13,120 @@ Turn an Android tablet into a wired extended monitor for Windows over a single U
 | Item | Requirement | Notes |
 |---|---|---|
 | **Windows PC** | Windows 10 / 11 (x64) | Admin privileges required once to install virtual display driver |
-| **PC GPU** | **NVIDIA GPU** (GTX 10 series or newer) | Uses NVIDIA NVENC hardware encoding |
-| **Android Tablet** | Android 8.0+ (API 26+) with H.265 hardware decode | Supported on most modern tablets |
+| **PC GPU** | NVIDIA GPU (GTX 10 series+) **or** Intel iGPU (iGPU-only output mode) | Dual backend: NVENC + Intel oneVPL; **AMD not supported** |
+| **Android Tablet** | Android 8.0+ (API 26+) with H.265 hardware decode | H.264 fallback is automatic when H.265 is unavailable |
 | **USB Cable** | **Data-capable USB cable** (USB 3.0+ recommended) | Charge-only cables will not work; plug directly into PC port |
 | **ADB** | `adb.exe` | From [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) |
 
+### Encoder selection
+
+| GPU scenario | Recommended setting |
+|---|---|
+| NVIDIA discrete GPU (incl. hybrid laptops) | "Auto" or "NVIDIA" |
+| iGPU-only laptops / dual-GPU switched to "iGPU output" | "Intel" (recent Intel driver required) |
+| Dual-GPU machine forcing iGPU | Not available (frame on NVIDIA, no cross-GPU copy); the panel shows guidance |
+| AMD GPUs | Not supported |
+
 ---
 
-## 2. Quick Start for End Users (No Build Required)
+## 2. Quick Start (GUI, recommended)
 
-> Download the latest `usb-second-screen-v*.zip` from **[Releases](https://github.com/hello12-star/usb-second-screen/releases)** and extract it to an ASCII path (e.g., `D:\usb-second-screen`).
+> Download the latest `usb-second-screen-v*.zip` from **[Releases](https://github.com/hello12-star/usb-second-screen/releases)** and extract it to an ASCII path.
 
-### Step 1: Install & Configure Virtual-Display-Driver (VDD)
+### Step 1: Install the virtual display driver (VDD)
 
-1. Download and install **[Virtual-Display-Driver (VDD)](https://github.com/VirtualDrivers/Virtual-Display-Driver)**.
-2. Open **Device Manager** (`Win + X`) → **Display adapters** and verify **Virtual Display Driver** is enabled.
-3. Right-click Desktop → **Display settings** → select the second display → set Multiple displays to **Extend these displays**.
-4. Set the virtual display resolution to match your tablet's physical resolution (e.g., `2800×2000` or `2560×1600`) to avoid stretching.
-   - *Optional (90 Hz / 120 Hz)*: Add `<resolution><width>2800</width><height>2000</height><refresh_rate>90</refresh_rate></resolution>` to `C:\VirtualDisplayDriver\vdd_settings.xml`, disable & re-enable VDD in Device Manager, then pick 90 Hz in **Advanced display settings**.
+1. Double-click **`UssControlPanel.exe`** (Windows SmartScreen may warn — click "More info" → "Run anyway", see FAQ).
+2. If the "Virtual display" status light is red, click **"Install VDD..."**: the panel downloads and installs from the official GitHub release (network + one admin confirmation needed). Or install manually from [VDD Releases](https://github.com/VirtualDrivers/Virtual-Display-Driver).
+3. In **Display settings**, set the virtual display to **Extend these displays**.
+   - *Optional (90/120 Hz)*: add the resolution + refresh rate to `C:\VirtualDisplayDriver\vdd_settings.xml`, then disable & re-enable the driver in Device Manager.
 
-### Step 2: Enable USB Debugging & Install the App
+### Step 2: Enable USB debugging & install the app
 
 1. On your tablet: **Settings → About → tap Build number 7 times** → **Developer options → enable USB debugging**.
 2. Connect via USB cable and tap **Allow** (check *Always allow from this computer*).
-3. Allow background running / disable battery optimization for **USB Second Screen** so the OS does not kill the service.
-4. Install `USBSecondScreen-debug.apk` on your tablet (or pass `-ApkPath` in Step 3 to install automatically).
+3. Allow background running / disable battery optimization for **USB Second Screen**.
+4. Install `USBSecondScreen.apk` from the zip on your tablet.
 
-### Step 3: Launch
+### Step 3: One-click streaming
 
-Run PowerShell in the extracted folder:
+In the control panel:
 
-```powershell
-# First run (auto-installs APK; fps follows the virtual display's refresh rate, 40 Mbps)
-.\tools\start.ps1 -ApkPath .\USBSecondScreen-debug.apk
+1. Confirm all three status lights are green (VDD / tablet / encoder);
+2. Pick the monitor & resolution (**"Fill screen"** = auto-switch to the tablet's physical resolution, no black bars), encoder, bitrate (40m+ recommended for high resolutions);
+3. Click **"Start"** — a UAC prompt appears once per actual resolution switch.
+4. Stop: click "Stop", or "Disconnect" in the tablet's settings panel.
 
-# Subsequent runs (fps follows the display, 40 Mbps, preserves current virtual display resolution)
-.\tools\start.ps1
-```
+### Step 4: Tablet-side settings
 
-#### Common Options
-
-| Flag | Default | Description |
-|---|---|---|
-| `-Fps` | `0` (follow display) | Target frame rate; `0` = use the virtual display's current refresh rate (e.g. `60`, `90`, `120`) |
-| `-Bitrate` | `40m` | Initial target bitrate (e.g. `20m`, `40m`, `60m`) |
-| `-Width` / `-Height` | `0` (unchanged) | Explicitly switch virtual display resolution |
-| `-NoCursor` | off | Disable GPU cursor composition |
-| `-MonitorName` | auto-detect | Explicitly specify display (e.g. `DISPLAY18`) |
-| `-Serial` | first device | Target Android device serial for multi-device setups |
-| `-ApkPath` | empty | Auto-install APK if missing on tablet |
-
-### Step 4: Daily Usage & Stopping
-
-- **Move windows to the tablet**: Drag windows across the screen edge or press **`Win + Shift + Left/Right Arrow`**.
-- **In-app Settings**: Tap the subtle **Settings** button in the top-right corner (or on the bottom bar when idle) to inspect live resolution/fps/decode latency, switch the **target bitrate (10–80 Mbps)**, request an IDR keyframe refresh, or disconnect. The dialog shows the target bitrate next to the bitrate currently in effect, which can be lower while the adaptive loop is throttling. Frame rate is configured on the PC side (`-Fps`) so it always matches the virtual display's real refresh rate.
-- **Stop**:
-  ```powershell
-  .\tools\stop.ps1
-  ```
+Tap the "Settings" button on the tablet screen: stream info, FPS badge toggle, emergency keyframe refresh, disconnect.
 
 ---
 
-## 3. Architecture & Measured Performance
+## 3. Command-line entry (debugging)
+
+`tools/start.ps1` remains as the debug entry point (the GUI covers all of it):
+
+```powershell
+.\tools\start.ps1 -ApkPath .\USBSecondScreen.apk   # first run (auto-installs APK)
+.\tools\start.ps1                                   # daily use
+.\tools\stop.ps1                                    # stop & clean up
+```
+
+Common parameters: `-Fps 0` (follow virtual display), `-Bitrate 40m`, `-Width/-Height`, `-Serial`, `-MonitorName`. See the header of `tools/start.ps1` for the full list.
+
+---
+
+## 4. Architecture & measured performance
 
 ```
-Windows                                                      Android
-───────                                                      ───────
+Windows side                                                 Android side
+──────────                                                   ──────────
 Virtual Display Driver (VDD)
   │
   ▼
-DXGI Desktop Duplication (Per-Monitor V2 DPI + GPU cursor composition)
-  │  ID3D11Texture2D (zero-copy)
+DXGI Desktop Duplication capture (GPU cursor composition)
+  │  ID3D11Texture2D (zero copy)
   ▼
-NVIDIA NVENC (H.265 / HEVC CBR, low-latency P1)
-  │
+Encoder backends: NVIDIA NVENC / Intel oneVPL (H.265 CBR, low latency)
+  │                (auto H.264 fallback when H.265 unavailable)
   ▼
 TCP (127.0.0.1:27183 video / 27184 control)
-  └──── USB Cable (adb reverse tunnel) ────▶ MediaCodec HW Decode ──▶ SurfaceView (Landscape)
+  └──── USB cable (adb reverse tunnel) ────▶ MediaCodec decode ──▶ SurfaceView (landscape)
 ```
 
-> **Why ADB reverse instead of USB AOA?**
-> Windows automatically binds Android devices to MTP/WPD drivers (`WUDFWpdMtp`), blocking `WinUsb_Initialize` with `ERROR_NOT_SUPPORTED (50)`. `adb reverse` tunnels local TCP over USB without replacing drivers or breaking MTP file transfer. Historical AOA files are kept for reference only and are **inactive**.
+### Measured latency (RTX 4060 Laptop → OPPO Pad 3, 2800×2000 @ 60 fps, H.265 40 Mbps CBR)
 
-### Measured Latency (2800×2000 @ 60 fps, H.265 40 Mbps CBR, RTX 4060 Laptop → OPPO Pad 3)
-
-| Stage | Latency |
+| Segment | Measured |
 |---|---|
 | PC (NVENC encode + TCP send) | 4–7 ms |
-| USB Link (`RTT / 2` via heartbeat echo) | 3–7 ms |
-| Android (MediaCodec decode + Surface render) | P50: 36–42 ms / P95: 54–63 ms |
-| **Estimated End-to-End** | **P50: ~46–56 ms / P95: ~64–77 ms** |
+| Link (heartbeat RTT / 2) | 3–7 ms |
+| Android decode (MediaCodec + Surface) | P50: 36–42 ms / P95: 54–63 ms |
+| **Estimated end-to-end** | **P50: ~46–56 ms / P95: ~64–77 ms** |
 
-### Capability Matrix
+Intel iGPU (oneVPL, iGPU-only output mode) reaches P50 ~61 ms end-to-end — same order as NVENC.
+
+### Capability matrix
 
 | Capability | Status | Notes |
 |---|---|---|
-| Wired extended display | ✅ Supported | Landscape locked |
-| Hardware encode & decode | ✅ Supported | NVIDIA NVENC H.265 → MediaCodec |
-| Synchronized mouse cursor | ✅ Supported | Per-Monitor V2 DPI, drag/edge-safe, high-contrast I-beam |
-| Adaptive bitrate & latency telemetry | ✅ Supported | Closed-loop via `VIDEO_STATS` & RTT echo |
-| In-app settings UI | ✅ Supported | Live stream info, target vs. effective bitrate (10–80 Mbps), IDR refresh, disconnect (Hz is configured on the PC side) |
-| Auto-reconnect & multi-device | ✅ Supported | Automatic `adb reverse` recovery; `-Serial` flag |
-| Audio / Keyboard / Stylus | ❌ Not supported | — |
-| Portrait / QSV / AMF | ❌ Not supported | — |
+| Wired extended display (Windows → Android) | ✅ | Landscape locked |
+| Graphical control panel | ✅ | Precheck / one-click VDD install / resolution / encoder |
+| Hardware encode & decode | ✅ | NVENC + oneVPL dual backend, H.265 → H.264 auto fallback |
+| Same-frame cursor composition | ✅ | No ghosting while dragging across screens |
+| Fill mode | ✅ | PC-driven FILL (stretch) / FIT (letterbox) |
+| Adaptive bitrate & latency observability | ✅ | Via VIDEO_STATS and heartbeat RTT |
+| Incompatible-device dialog | ✅ | Categorized errors + one-click diagnostics copy |
+| Tablet-side live settings | ✅ | Stream info / FPS badge / IDR refresh / disconnect |
+| Audio / touch / keyboard / stylus forwarding | ❌ | — |
+| Portrait / auto-rotate / AMD | ❌ | — |
 
 ---
 
-## 4. Building from Source
+## 5. Building from source
 
 ### Windows (`uss_app.exe`)
 
-Requires CMake 3.20+ and a C++17 toolchain (MSVC or MinGW-w64 x64). NVENC headers (`third_party/nvenc12`) are bundled — no external Video Codec SDK download is required.
+Requires CMake 3.20+ and a C++17 toolchain (MSVC or MinGW-w64 x64). NVENC and oneVPL headers are bundled under `third_party/`.
 
 ```powershell
 cmake -B windows/build -S windows
@@ -129,32 +134,50 @@ cmake --build windows/build --config Release
 # Output: windows/build/bin/uss_app.exe
 ```
 
-### Android (`app-debug.apk`)
+### Control panel (`UssControlPanel.exe`)
 
-Requires Android SDK and **JDK 17 or JDK 21** (JDK 25 is incompatible with the embedded Gradle/Kotlin compiler).
+Zero-dependency build (system .NET Framework 4.8 csc, no Visual Studio needed):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File windows\ControlPanel\build.ps1
+# Output: windows/ControlPanel/out/UssControlPanel.exe + UssModeSet.ps1
+```
+
+### Android
+
+Requires Android SDK and **JDK 17 or 21**. Release signing is injected via `KEYSTORE_FILE/KEYSTORE_PASS` env vars (keystore not in repo):
 
 ```powershell
 cd android
-.\gradlew.bat assembleDebug --console-plain "-Dorg.gradle.java.home=C:\path\to\jdk-21"
-# Output: android/app/build/outputs/apk/debug/app-debug.apk
+.\gradlew.bat assembleDebug   # debug APK
+# release: set KEYSTORE_* env vars, then .\gradlew.bat assembleRelease
 ```
 
 ---
 
-## 5. FAQ & Troubleshooting
+## 6. FAQ
 
-- **Port already in use / bind failed (`127.0.0.1:27183` / `27184`)**: Run `.\tools\stop.ps1` and retry.
-- **Stuck at "connecting"**: Verify `adb reverse --list` contains `tcp:27183` and `tcp:27184`.
-- **`adb devices` shows `unauthorized` or hangs**: Accept the USB debugging dialog on the tablet. On Windows `adb` hangs, `start.ps1` automatically kills `adb.exe`, deletes `%TEMP%\adb.log`, and restarts the server.
-- **NVENC error `14` or `15` (`NV_ENC_ERR_INVALID_VERSION`)**: Update your NVIDIA driver (bundled `third_party/nvenc12` targets SDK 12.x, tested on driver 566.36+), or pass `-DUSS_NVENC_SDK_DIR`.
-- **Black screen / immediate exit with HDR error**: Disable HDR on the virtual display in **Windows Settings → System → Display**.
+- **SmartScreen warning ("Windows protected your PC")**: the exe is not code-signed (personal project). Click **"More info" → "Run anyway"**; verify you downloaded from this repo's official Releases page.
+- **"Virtual display not found"**: click "Install VDD..." in the panel; or check Device Manager → Display adapters that the VDD is enabled.
+- **UAC prompt on resolution switch**: expected. VDD 26.12.x on Windows 11 25H2 requires admin rights for mode changes; one prompt per actual switch.
+- **Encoder status light red**: "NVENC unavailable" → update the NVIDIA driver; dual-GPU + iGPU → follow the guidance dialog; **AMD GPUs are not supported**.
+- **Black screen / "This device is not yet compatible" dialog**: the tablet lacks a usable hardware video decoder (both H.265/H.264 unavailable). Use the "Copy diagnostics" button and email **3155662422@qq.com** with the device model.
+- **Port in use (`127.0.0.1:27183`/`27184`)**: run `.\tools\stop.ps1` and retry.
+- **Stuck on "Connecting" / timeout**: run `adb reverse --list` and confirm `tcp:27183` + `tcp:27184`; make sure the tablet isn't killing background apps.
+- **adb hangs**: kill `adb.exe` in Task Manager, delete `%TEMP%\adb.log`, retry (the panel's re-check restarts the daemon).
+- **Immediate error or black screen (HDR)**: the pipeline requires `B8G8R8A8_UNORM`; disable HDR on the virtual display.
 
 ---
 
-## Dependencies & Licenses
+## Feedback
 
-| Component | License | Usage |
+Email **3155662422@qq.com** with the panel's log or the tablet-side diagnostics.
+
+## Dependencies & licenses
+
+| Component | License | Purpose |
 |---|---|---|
-| [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | MIT | External virtual display driver (not bundled) |
-| [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT | Bundled NVENC header (`third_party/nvenc12`) |
-| Windows SDK | — | D3D11, DXGI, D3DCompiler, Winsock2 (inactive AOA code also links WinUSB/SetupAPI) |
+| [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | MIT | External virtual display driver (not bundled; one-click install in panel) |
+| [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT | Bundled NVENC headers (`third_party/nvenc12`) |
+| [oneVPL API headers](https://github.com/oneapi-src/oneVPL) | MIT | Bundled Intel oneVPL headers (`third_party/onevpl`) |
+| Windows SDK | — | D3D11, DXGI, MF, Winsock2 |
