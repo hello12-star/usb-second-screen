@@ -105,12 +105,23 @@ class VideoDecoder(private val listener: Listener) {
          * (HandshakeResponse.supportsH265 / supportsAV1 可直接用它上报)。
          */
         fun isDecoderSupported(mime: String): Boolean {
+            // 阶段三验收: 调试变体模拟解码器缺失。
+            // "hevc-late" 档故意只影响 start()/createDecoderByType, 不影响本探测 —
+            // 模拟「握手时报支持 HEVC, 实际初始化失败」的运行时降级路径。
+            when (FORCE_CODEC_UNAVAILABLE) {
+                "hevc", "all" -> if (mime == MIMETYPE_HEVC) return false
+                "all" -> if (mime == MIMETYPE_AVC) return false
+            }
             val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
             return list.codecInfos.any { info ->
                 !info.isEncoder &&
                     info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
             }
         }
+
+        /** 验收调试开关 (见 build.gradle.kts 变体定义): "none"=正常路径 */
+        private val FORCE_CODEC_UNAVAILABLE: String =
+            try { com.usbsecondscreen.BuildConfig.FORCE_CODEC_UNAVAILABLE } catch (_: Exception) { "none" }
     }
 
     /** 待解码帧 (输入队列元素); arrivalUs 为 A6 延迟标定的到达时刻 (System.nanoTime us) */
@@ -170,6 +181,13 @@ class VideoDecoder(private val listener: Listener) {
         var usedMime: String? = null
         for (mime in candidates) {
             try {
+                // 阶段三验收: 调试变体模拟创建失败 (与真机缺解码器同路径 IOException)
+                val forced = when (FORCE_CODEC_UNAVAILABLE) {
+                    "hevc", "hevc-late" -> mime == MIMETYPE_HEVC
+                    "all" -> mime == MIMETYPE_HEVC || mime == MIMETYPE_AVC
+                    else -> false
+                }
+                if (forced) throw IOException("验收模拟: 强制 $mime 解码器不可用")
                 // 无该格式解码器时抛 IOException
                 decoder = MediaCodec.createDecoderByType(mime)
                 usedMime = mime

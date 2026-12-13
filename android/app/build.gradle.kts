@@ -32,6 +32,29 @@ android {
         release {
             isMinifyEnabled = false
         }
+        // 阶段三验收用调试变体: 模拟平板解码器缺失场景 (真机无法卸载单个硬件解码器)
+        //   "noHevc"     = HEVC 握手即不可用 (验证 PC 端握手层回退 H.264)
+        //   "noHevcLate" = 握手报支持 HEVC 但初始化失败 (验证运行时降级 + CODEC_FALLBACK)
+        //   "noDecoder"  = HEVC/H.264 均不可用 (触发「暂未兼容」Dialog)
+        create("noHevc") {
+            initWith(getByName("debug"))
+            matchingFallbacks += listOf("debug")
+            buildConfigField("String", "FORCE_CODEC_UNAVAILABLE", "\"hevc\"")
+        }
+        create("noHevcLate") {
+            initWith(getByName("debug"))
+            matchingFallbacks += listOf("debug")
+            buildConfigField("String", "FORCE_CODEC_UNAVAILABLE", "\"hevc-late\"")
+        }
+        create("noDecoder") {
+            initWith(getByName("debug"))
+            matchingFallbacks += listOf("debug")
+            buildConfigField("String", "FORCE_CODEC_UNAVAILABLE", "\"all\"")
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

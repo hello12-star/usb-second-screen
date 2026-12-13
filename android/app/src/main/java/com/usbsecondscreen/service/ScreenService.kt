@@ -598,6 +598,19 @@ class ScreenService : Service() {
                 else -> VideoDecoder.MIMETYPE_HEVC
             }
             if (decoder.start(videoWidth, videoHeight, mime, target)) {
+                // v0.4.3 阶段三: 运行时静默降级检测 — VideoDecoder 内部候选回退
+                // (HEVC 创建失败自动用 AVC) 成功时 start() 返回 true, 不触发
+                // onDecoderError; 但 PC 端仍在发原编码格式码流, AVC 解码器解
+                // HEVC 码流必然花屏。按 activeMime 比对发现格式不一致时, 同步
+                // 记录本地降级并发 CODEC_FALLBACK 让 PC 切编码格式。
+                val activeMime = decoder.activeMime
+                if (activeMime != null && activeMime != mime) {
+                    android.util.Log.w("USS-Svc",
+                        "解码器静默降级: 请求 $mime, 实际 $activeMime — 通知 PC 切编码格式")
+                    codecFallbackRequested = true
+                    videoCodec = VideoCodec.H264.code
+                    adb.sendFrame(ProtocolCodec.encodeCodecFallback(VideoCodec.H264))
+                }
                 // 已有流的情况下请求关键帧, 避免花屏
                 adb.sendFrame(ProtocolCodec.encodeRequestIdr())
             }
