@@ -521,14 +521,15 @@ namespace Uss.ControlPanel
         private string FindUssApp()
         {
             // 控制软件与 uss_app.exe 同目录分发 (DESIGN §3)。
-            // 开发机备选路径从环境变量取 (USS_DEV_USSAPP), 不硬编码绝对路径 —
-            // 硬编码仓库路径泄露开发机目录结构, 且换机器即失效。
+            // 候选 2/3 是开发机仓库布局的相对路径 (out/ 相对 windows/ 的位置),
+            // 不含绝对路径; 发布包场景候选 1 命中。USS_DEV_USSAPP 可显式覆盖。
             var exeDir = AppDomain.CurrentDomain.BaseDirectory;
             var candidates = new[]
             {
-                Path.Combine(exeDir, "uss_app.exe"),
-                Path.Combine(exeDir, "..\\build\\bin\\uss_app.exe"),
-                Environment.GetEnvironmentVariable("USS_DEV_USSAPP") ?? ""
+                Path.Combine(exeDir, "uss_app.exe"),                          // 发布包
+                Path.Combine(exeDir, "..\\build\\bin\\uss_app.exe"),          // 仓库布局 A
+                Path.Combine(exeDir, "..\\..\\build\\bin\\uss_app.exe"),      // 仓库布局 B (out/ 内)
+                Environment.GetEnvironmentVariable("USS_DEV_USSAPP") ?? ""    // 显式覆盖
             };
             foreach (var c in candidates)
                 if (!string.IsNullOrEmpty(c) && System.IO.File.Exists(c))
