@@ -74,13 +74,20 @@ class TouchCollector(
 
         val action = mapAction(event.actionMasked) ?: return false
 
+        // 事件坐标 → 视图本地坐标。
+        // dispatchTouchEvent 阶段的事件坐标是窗口坐标 (相对根视图)。FILL 模式下
+        // 视图全屏位于 (0,0), 与旧写法 (直接用 getX) 数值一致; FIT (letterbox) 模式下
+        // 视图缩小居中, 必须减去视图偏移, 否则触摸系统性偏移 (A7 方案 A 教训)。
+        val offsetX = -view.left.toFloat()   // view 在父容器中的位置 (居中时 > 0)
+        val offsetY = -view.top.toFloat()
+
         // 最多 10 个触点, 超出截断 (协议 MAX_TOUCH_POINTS)
         val count = minOf(event.pointerCount, ProtocolCodec.MAX_TOUCH_POINTS)
         val contacts = ArrayList<TouchContact>(count)
         for (i in 0 until count) {
             // 归一化坐标 0.0-1.0: 触点位置 / 显示区域尺寸, 越界钳制
-            val x = (event.getX(i) / width).coerceIn(0f, 1f)
-            val y = (event.getY(i) / height).coerceIn(0f, 1f)
+            val x = ((event.getX(i) + offsetX) / width).coerceIn(0f, 1f)
+            val y = ((event.getY(i) + offsetY) / height).coerceIn(0f, 1f)
             contacts.add(
                 TouchContact(
                     id = event.getPointerId(i),

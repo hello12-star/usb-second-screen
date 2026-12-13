@@ -570,6 +570,16 @@ bool Session::sendHandshakeRequest() {
     // 用启动参数会把用户通过 BITRATE_ADAPT 设定的目标冲掉。
     request.maxBitrate = baseBitrateBps_.load();
 
+    // v0.4.1: 附上笔记本主屏分辨率 (平板端 letterbox 基准比例)。
+    // 主屏 = 虚拟桌面原点 (0,0) 所在显示器; 找不到则填 0 (平板端降级用视频比例)。
+    for (const auto& m : capture::DxgiCapture::EnumMonitors()) {
+        if (m.primary) {
+            request.primaryWidth = static_cast<uint32_t>(m.desktopRect.right - m.desktopRect.left);
+            request.primaryHeight = static_cast<uint32_t>(m.desktopRect.bottom - m.desktopRect.top);
+            break;
+        }
+    }
+
     // codec::encodeXxx 输出完整帧; sendCtrlFrame 会剥掉 3 字节头再交给传输层
     const std::vector<uint8_t> fullFrame = codec::encodeHandshakeRequest(request);
     return sendCtrlFrame(protocol::CtrlMsgType::HANDSHAKE_REQUEST, fullFrame);

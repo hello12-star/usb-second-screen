@@ -9,11 +9,13 @@
     android:layout_height="match_parent"
     android:background="@android:color/black">
 
-    <!-- 视频显示层: SurfaceView 全屏渲染解码输出 (零拷贝) -->
+    <!-- 视频显示层: 默认全屏铺满 (FILL); FIT (letterbox) 模式下由 onMeasure 缩小,
+         layout_gravity=center 保证居中留黑边对称 -->
     <com.usbsecondscreen.display.VideoSurfaceView
         android:id="@+id/videoSurface"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="match_parent"
+        android:layout_gravity="center" />
 
     <!--
         鼠标指针层: PC 端通过 CURSOR_POS 消息上报坐标, 这里叠加绘制。

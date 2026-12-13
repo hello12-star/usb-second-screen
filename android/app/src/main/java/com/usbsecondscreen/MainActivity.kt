@@ -257,6 +257,14 @@ class MainActivity : Activity() {
             isChecked = fpsEnabledInitial
         }
 
+        // 画面填充方式开关 (v0.4.1): 开=铺满(FILL, 默认) 关=保持比例(letterbox)
+        val fillInitial = svc?.isFillMode() ?: true
+        val fillSwitch = android.widget.Switch(this).apply {
+            text = "画面铺满全屏 (关闭则保持比例留黑边)"
+            textSize = 13f
+            isChecked = fillInitial
+        }
+
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, 0)
@@ -281,6 +289,10 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = gap })
+            addView(fillSwitch, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = gap / 2 })
         }
 
         AlertDialog.Builder(this)
@@ -298,6 +310,9 @@ class MainActivity : Activity() {
                     }
                     if (fpsSwitch.isChecked != fpsEnabledInitial) {
                         svc.setFpsOverlayEnabled(fpsSwitch.isChecked)
+                    }
+                    if (fillSwitch.isChecked != fillInitial) {
+                        svc.setFillMode(fillSwitch.isChecked)
                     }
                 }
             }

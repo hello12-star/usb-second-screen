@@ -102,8 +102,23 @@ class VideoSurfaceView @JvmOverloads constructor(
         super.onConfigurationChanged(newConfig)
     }
 
-    // 视频内容宽高比 (Windows 虚拟屏固定 2560x1600 = 16:10)
+    // 视频内容宽高比 (来自 Windows 下发的 VideoConfig, 握手/重建时更新)
     private var contentAspect = 16f / 10f
+
+    /**
+     * 画面填充方式 (平板端设置项, 持久化在 ScreenService/Main 侧)。
+     * FILL    = 拉伸铺满全屏, 无黑边 (配合 Windows 端虚拟屏分辨率跟随平板, 默认)
+     * FIT     = 保持视频比例 letterbox 居中, 可能上下/左右留黑边
+     */
+    enum class FillMode { FILL, FIT }
+
+    private var fillMode: FillMode = FillMode.FILL
+
+    /** 设置画面填充方式并立即重排 */
+    fun setFillMode(mode: FillMode) {
+        fillMode = mode
+        requestLayout()
+    }
 
     /** 设置视频内容宽高比并立即重排 (letterbox) */
     fun setContentAspect(aspect: Float) {
@@ -114,6 +129,35 @@ class VideoSurfaceView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+    }
+
+    /**
+     * 按 [fillMode] 计算内容区域:
+     *  - FILL: 全屏铺满 (父布局给的尺寸原样保留; 若源比例与视图比例不同则由
+     *    Surface 渲染侧拉伸 —— Windows 端已保证虚拟屏分辨率跟随平板可用区,
+     *    正常情况下比例一致, 不会有可见变形)
+     *  - FIT:  按 contentAspect 缩放居中, 留黑边。
+     *
+     * 注意: SurfaceView 的内容只出现在本视图的边界内, 缩放靠改视图自身尺寸
+     * (FrameLayout 父容器 + gravity=center 由默认 measure 居中)。
+     */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (fillMode != FillMode.FIT) return
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        if (w <= 0 || h <= 0 || contentAspect <= 0f) return
+        val viewAspect = w.toFloat() / h.toFloat()
+        var outW = w
+        var outH = h
+        if (contentAspect > viewAspect) {
+            // 内容更宽: 以宽度为准, 高度缩小 (上下留黑边)
+            outH = (w / contentAspect).toInt().coerceAtLeast(1)
+        } else {
+            // 内容更高: 以高度为准, 宽度缩小 (左右留黑边)
+            outW = (h * contentAspect).toInt().coerceAtLeast(1)
+        }
+        setMeasuredDimension(outW, outH)
     }
 
     /** 沉浸式全屏 + fullSensor 自动旋转 */

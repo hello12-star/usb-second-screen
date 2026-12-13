@@ -14,7 +14,7 @@ namespace codec {
 namespace {
 
 // 各控制消息的规范类型与固定负载长度 (用于严格校验)
-constexpr uint16_t kHandshakeRequestLen  = 19;  // 1+1+4+4+4+1+4
+constexpr uint16_t kHandshakeRequestLen  = 27;  // 1+1+4+4+4+1+4 + 4+4 (v0.4.1: 主屏尺寸)
 constexpr uint16_t kHandshakeResponseLen = 17;  // 1+1+1+4+4+4+1+1
 constexpr uint16_t kHeartbeatLen         = 9;   // 8+1
 constexpr uint16_t kVideoConfigLen       = 18;  // 4+4+4+4+1+1
@@ -251,6 +251,8 @@ std::vector<uint8_t> encodeHandshakeRequest(const protocol::HandshakeRequest& ms
     putU32LE(body, msg.refreshRate);
     putU8(body, msg.codec);
     putU32LE(body, msg.maxBitrate);
+    putU32LE(body, msg.primaryWidth);
+    putU32LE(body, msg.primaryHeight);
     return makeCtrlFrame(CtrlMsgType::HANDSHAKE_REQUEST, body);
 }
 
@@ -267,7 +269,9 @@ bool decodeHandshakeRequest(const uint8_t* data, size_t size, protocol::Handshak
            getU32LE(data, size, offset, out.screenHeight) &&
            getU32LE(data, size, offset, out.refreshRate) &&
            getU8(data, size, offset, out.codec) &&
-           getU32LE(data, size, offset, out.maxBitrate);
+           getU32LE(data, size, offset, out.maxBitrate) &&
+           getU32LE(data, size, offset, out.primaryWidth) &&
+           getU32LE(data, size, offset, out.primaryHeight);
 }
 
 // ==================== 握手响应 ====================

@@ -106,6 +106,9 @@ data class HandshakeRequest(
     val refreshRate: Int,
     val codec: Int,
     val maxBitrate: Int,
+    // v0.4.1: 笔记本主屏分辨率 (letterbox 基准比例; 0 = 旧 PC 端未提供)
+    val primaryWidth: Int = 0,
+    val primaryHeight: Int = 0,
 )
 
 /** 握手响应 (HandshakeResponse) 负载 */
@@ -242,7 +245,8 @@ object ProtocolCodec {
     const val MAX_VIDEO_PAYLOAD = 8 * 1024 * 1024
 
     // ---- 固定负载长度 (与 Windows 端 protocol_codec.cpp 一致, 用于严格校验) ----
-    private const val HANDSHAKE_REQUEST_PAYLOAD = 19    // 1+1+4+4+4+1+4
+    private const val HANDSHAKE_REQUEST_PAYLOAD = 27       // 1+1+4+4+4+1+4 + 4+4 (v0.4.1)
+    private const val HANDSHAKE_REQUEST_PAYLOAD_LEGACY = 19  // 旧 PC 端 (无主屏字段)
     private const val HANDSHAKE_RESPONSE_PAYLOAD = 17   // 1+1+1+4+4+4+1+1
     private const val HEARTBEAT_PAYLOAD = 9             // 8+1
     private const val VIDEO_CONFIG_PAYLOAD = 18         // 4+4+4+4+1+1
@@ -326,9 +330,10 @@ object ProtocolCodec {
 
     // ==================== 握手 ====================
 
-    /** 解析 HANDSHAKE_REQUEST 负载 (19B) */
+    /** 解析 HANDSHAKE_REQUEST 负载 (27B 新版 / 19B 旧版兼容) */
     fun decodeHandshakeRequest(payload: ByteArray): HandshakeRequest? {
-        if (payload.size != HANDSHAKE_REQUEST_PAYLOAD) return null
+        if (payload.size != HANDSHAKE_REQUEST_PAYLOAD &&
+            payload.size != HANDSHAKE_REQUEST_PAYLOAD_LEGACY) return null
         val buf = leBuffer(payload, 0, payload.size)
         return HandshakeRequest(
             protoMajor = buf.get().toInt() and 0xFF,
@@ -338,6 +343,9 @@ object ProtocolCodec {
             refreshRate = buf.int,
             codec = buf.get().toInt() and 0xFF,
             maxBitrate = buf.int,
+            // 旧 PC 端 payload 只到 maxBitrate, 主屏字段为默认 0
+            primaryWidth = if (buf.remaining() >= 4) buf.int else 0,
+            primaryHeight = if (buf.remaining() >= 4) buf.int else 0,
         )
     }
 

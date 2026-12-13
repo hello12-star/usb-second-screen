@@ -150,6 +150,13 @@ class ScreenService : Service() {
     @Volatile
     private var videoHeight = 0
 
+    // v0.4.1: 笔记本主屏分辨率 (letterbox 基准比例来源; 0 = 旧 PC 未提供, 降级用视频比例)
+    @Volatile
+    private var primaryWidth = 0
+
+    @Volatile
+    private var primaryHeight = 0
+
     @Volatile
     private var videoCodec: Int = VideoCodec.H265.code
 
@@ -228,6 +235,7 @@ class ScreenService : Service() {
      */
     fun attachDisplay(view: VideoSurfaceView) {
         displayView = view
+        applyFillMode()
         // View.keepScreenOn = true: 视图可见期间窗口自动持有 FLAG_KEEP_SCREEN_ON
         view.keepScreenOn = true
         view.holder.setKeepScreenOn(true)
@@ -260,6 +268,37 @@ class ScreenService : Service() {
     }
 
     fun isFpsOverlayEnabled(): Boolean = prefs.getBoolean(PREF_FPS_OVERLAY, true)
+
+    /** 画面填充方式 (设置面板切换; FILL=铺满 / FIT=letterbox) */
+    fun setFillMode(fill: Boolean) {
+        prefs.edit().putBoolean(PREF_FILL_MODE, fill).apply()
+        applyFillMode()
+    }
+
+    /** true = FILL(铺满, 默认); false = FIT(letterbox) */
+    fun isFillMode(): Boolean = prefs.getBoolean(PREF_FILL_MODE, true)
+
+    /**
+     * 计算 letterbox 基准比例并应用到显示层:
+     *  - 优先: 笔记本主屏比例 (副屏桌面比例应与主屏一致, 窗口拖过去不变形)
+     *  - 降级: 视频流比例 (旧 PC 端未提供主屏字段)
+     */
+    private fun applyContentAspect() {
+        val aspect = if (primaryWidth > 0 && primaryHeight > 0) {
+            primaryWidth.toFloat() / primaryHeight.toFloat()
+        } else if (videoWidth > 0 && videoHeight > 0) {
+            videoWidth.toFloat() / videoHeight.toFloat()
+        } else {
+            return
+        }
+        mainHandler.post { displayView?.setContentAspect(aspect) }
+    }
+
+    private fun applyFillMode() {
+        val view = displayView ?: return
+        val mode = if (isFillMode()) VideoSurfaceView.FillMode.FILL else VideoSurfaceView.FillMode.FIT
+        mainHandler.post { view.setFillMode(mode) }
+    }
 
     private fun updateFpsOverlayVisibility() {
         val view = fpsOverlay ?: return
@@ -444,6 +483,10 @@ class ScreenService : Service() {
             videoBitrateBps = request.maxBitrate
             targetBitrateBps = request.maxBitrate
         }
+        // v0.4.1: 记录主屏分辨率并应用 letterbox 基准比例
+        primaryWidth = request.primaryWidth
+        primaryHeight = request.primaryHeight
+        applyContentAspect()
 
         val dm = resources.displayMetrics
         val response = HandshakeResponse(
@@ -463,11 +506,9 @@ class ScreenService : Service() {
     /** Windows 下发视频配置: 更新参数, 必要时重建解码器 */
     private fun handleVideoConfig(payload: ByteArray) {
         val config = ProtocolCodec.decodeVideoConfig(payload) ?: return
-        // 让显示层按视频真实宽高比 letterbox, 任何屏向下都不拉伸
-        if (config.width > 0 && config.height > 0) {
-            val aspect = config.width.toFloat() / config.height.toFloat()
-            mainHandler.post { displayView?.setContentAspect(aspect) }
-        }
+        // 显示层比例: 优先笔记本主屏比例 (副屏是主屏桌面的延伸), 无主屏信息时
+        // 降级为视频比例。统一入口 applyContentAspect()。
+        applyContentAspect()
         // "改参数 → stop → start" 在 decoderLock 内原子执行,
         // 避免与主线程 Surface 回调交叉造成重绑错乱 (I/O 线程 vs 主线程竞态)
         synchronized(decoderLock) {
@@ -818,6 +859,7 @@ class ScreenService : Service() {
 
         private const val PREF_NAME = "uss_prefs"
         private const val PREF_FPS_OVERLAY = "fps_overlay_enabled"
+        private const val PREF_FILL_MODE = "fill_mode"
 
         private const val REQ_PAUSE = 10
         private const val REQ_RESUME = 11

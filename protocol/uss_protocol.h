@@ -116,6 +116,9 @@ struct CtrlHeader {
 };
 
 // ---- 握手请求 (HANDSHAKE_REQUEST) ----
+// v0.4.1 扩展: 尾部追加 primaryWidth/primaryHeight (笔记本主屏分辨率,
+// 用于平板端 letterbox 基准比例 —— 副屏桌面比例应跟随主屏)。旧平板按
+// payload 长度判读, 只读前 19 字节不受影响 (向后兼容)。
 struct HandshakeRequest {
     CtrlHeader header;
     uint8_t  protoMajor;
@@ -125,6 +128,8 @@ struct HandshakeRequest {
     uint32_t refreshRate;   // 刷新率
     uint8_t  codec;         // VideoCodec
     uint32_t maxBitrate;    // 最大码率 (bps)
+    uint32_t primaryWidth;  // v0.4.1: 笔记本主屏宽度 (0 = 未提供)
+    uint32_t primaryHeight; // v0.4.1: 笔记本主屏高度 (0 = 未提供)
 };
 
 // ---- 握手响应 (HANDSHAKE_RESPONSE) ----
