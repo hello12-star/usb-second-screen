@@ -244,9 +244,8 @@ bool Session::start(const SessionOptions& options, std::string* error) {
     if (opts_.bitrateBps == 0) {
         opts_.bitrateBps = 8000000;
     }
-    if (opts_.gopLength == 0) {
-        opts_.gopLength = 120;
-    }
+    // gopLength==0 合法: 表示"未显式指定", 由编码器后端选默认值
+    // (NVENC=30 / VPL=120), 不在此归一化
     if (opts_.presetLevel < 1 || opts_.presetLevel > 4) {
         opts_.presetLevel = 2;
     }
@@ -492,7 +491,15 @@ bool Session::initEncoder(std::string* error) {
     config.fpsNum = opts_.fps;
     config.fpsDen = 1;
     config.bitrateBps = bitrateBps_;
-    config.gopLength = opts_.gopLength;
+
+    // GOP: 未显式指定 --gop 时传 0 (= "后端默认"), 由实际创建的后端决定:
+    //   NVENC -> 30 (残影最多持续 0.5s, 既有默认)
+    //   核显 VPL -> 120 (IDR 成本显著更高: GOP=30 时 PC 段比 NVENC 慢 ~11ms,
+    //     每 0.5s 一个 IDR 是主因; 60fps 下 2s 一个 IDR)
+    // 注意勿在此层预判后端: NvEncodeAPI64.dll 纯核显模式下仍能加载
+    // (真正失败在 OpenSession), 按 DLL 存在性预判会选错默认值 (实测踩过)。
+    config.gopLength = opts_.gopLengthExplicit ? opts_.gopLength : 0;
+
     config.qualityLevel = opts_.presetLevel;
     config.codec = videoCodec_;
     config.vbvFrameCount = 2;  // VBV=2帧: 给复杂帧突发空间, 避免拖窗口时马赛克 (延迟仅增1帧)
@@ -523,10 +530,15 @@ bool Session::initEncoder(std::string* error) {
     encoderWidth_ = config.width;
     encoderHeight_ = config.height;
 
+    // gopLength==0 时后端内部已回填实际生效值; VPL 后端持有独立的
+    // EncoderConfig 副本, 从会话侧读不到回填结果, 这里按后端名展示
+    const uint32_t effectiveGop =
+        (config.gopLength != 0) ? config.gopLength
+                                : (encoderBackendName_ == "QSV" ? 120 : 30);
     LogInfo("编码器已初始化: [%s] %s %ux%u, %u fps, 码率 %.2f Mbps, GOP %u, 预设 P%u",
             encoderBackendName_.c_str(), codecName(videoCodec_), encoderWidth_,
             encoderHeight_, config.fpsNum,
-            static_cast<double>(bitrateBps_) / 1000000.0, config.gopLength,
+            static_cast<double>(bitrateBps_) / 1000000.0, effectiveGop,
             opts_.presetLevel);
     return true;
 }
@@ -723,7 +735,13 @@ void Session::sendVideoConfig() {
 bool Session::sendEncoderConfigFrame() {
     encoder::EncodedPacket configPacket;
     if (!encoder_->GetConfigPacket(configPacket)) {
-        LogWarn("未能取得编码器配置数据 (VPS/SPS/PPS)");
+        // VPL (oneVPL) 后端无独立序列头查询接口, 设计内返回 false:
+        // 首帧 IDR 自带 VPS/SPS/PPS, 对端按流内解析初始化, 无需告警。
+        if (encoderBackendName_ == "QSV") {
+            LogInfo("核显编码器不单独提供配置帧 (首帧 IDR 自带 VPS/SPS/PPS), 由流内解析初始化");
+        } else {
+            LogWarn("未能取得编码器配置数据 (VPS/SPS/PPS)");
+        }
         return false;
     }
     if (configPacket.data.empty()) {

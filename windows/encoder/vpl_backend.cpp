@@ -177,6 +177,12 @@ bool VplBackend::ConfigureEncode() {
                          ? MFX_CODEC_AVC : MFX_CODEC_HEVC;
     vp.mfx.TargetUsage = MFX_TARGETUSAGE_BEST_SPEED;  // P1 等价, 对齐 NVENC 低延迟
     vp.mfx.GopRefDist = 1;                            // 无 B 帧
+    // gopLength == 0 表示"未显式指定, 用后端默认" (session 层约定):
+    // 核显 IDR 成本显著更高 (GOP=30 时 PC 段比 NVENC 慢 ~11ms, IDR 密度是主因),
+    // 故默认 120 (60fps 下 2s 一个 IDR); NVENC 后端默认仍是 30。
+    // 回填解析后的实际值, 供会话层日志显示与 GUI 读取。
+    m_config.gopLength =
+        (m_config.gopLength != 0) ? m_config.gopLength : 120;
     vp.mfx.GopPicSize = m_config.gopLength;
     vp.mfx.RateControlMethod = MFX_RATECONTROL_CBR;
     vp.mfx.TargetKbps = static_cast<mfxU16>(m_config.bitrateBps / 1000);

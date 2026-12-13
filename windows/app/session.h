@@ -119,8 +119,11 @@ struct SessionOptions {
     //   40Mbps: 光标/文字的细节在编码后仍清晰 (20M 时高动态内容易块效应)
     //   P1    : 编码最快, 为高负载留余量 (P2 单帧耗时约 +40%)
     //   GOP30 : 关键帧更密, 丢包/拖动窗口造成的残影最多持续 0.5 秒
+    //   (NVENC 路径); 核显 (VPL) 路径 IDR 成本更高, 未显式指定 --gop 时
+    //   会话层按后端改用 GOP120 (initEncoder, 见 gopLengthExplicit)
     uint32_t bitrateBps = 40000000;   // CBR 目标码率 (bps)
     uint32_t gopLength = 30;          // IDR 间隔 (帧数)
+    bool gopLengthExplicit = false;   // 用户是否显式传过 --gop (main.cpp 维护)
     uint32_t presetLevel = 1;         // 质量预设 1..4 (NVENC->P1..P4; QSV->按能力映射)
     CodecPreference codec = CodecPreference::Auto;
     // 编码后端选择 (v0.4): auto = 先 NVENC 后 QSV; nvenc/qsv 强制指定

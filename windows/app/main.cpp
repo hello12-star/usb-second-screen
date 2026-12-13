@@ -8,7 +8,7 @@
  *   --bitrate <bps>        目标码率, 支持 8000000 / 8000k / 8m 写法 (默认 8000000)
  *   --codec <auto|h265|h264>  编码格式偏好 (默认 auto: 优先 H.265)
  *   --preset <1..4>        NVENC 预设, 1 最快 ... 4 最清晰 (默认 2)
- *   --gop <n>              IDR 间隔帧数 (默认 120)
+ *   --gop <n>              IDR 间隔帧数 (不传 = 按编码后端默认: NVENC 30 / 核显 120)
  *   -h / --help            显示帮助
  *
  * 退出码: 0 = 正常退出, 1 = 启动失败, 2 = 运行期致命错误
@@ -73,7 +73,7 @@ void PrintUsage() {
         "  --codec <auto|h265|h264> 编码格式偏好 (默认 auto)\n"
         "  --preset <1..4>          质量预设, 1 最快 ... 4 最清晰 (默认 2)\n"
         "  --encoder <auto|nvenc|qsv> 编码后端 (默认 auto: 先 NVENC 后 QSV)\n"
-        "  --gop <n>                IDR 间隔帧数 (默认 120)\n"
+        "  --gop <n>                IDR 间隔帧数 (不传 = 按编码后端默认: NVENC 30 / 核显 120)\n"
         "  -h, --help               显示本帮助\n"
         "\n"
         "示例:\n"
@@ -361,6 +361,7 @@ int main(int argc, char** argv) {
                 ::LocalFree(wargv);
                 return 1;
             }
+            options.gopLengthExplicit = true;
             continue;
         }
 

@@ -154,9 +154,12 @@ bool NvencBackend::InitEncoder()
     NV_ENC_CONFIG encConfig = presetConfig.presetCfg;
     encConfig.version = NV_ENC_CONFIG_VER;
     encConfig.profileGUID = ProfileGuidOf(m_config.codec);
-    encConfig.gopLength = (m_config.gopLength != 0)
-                              ? m_config.gopLength
-                              : NVENC_INFINITE_GOPLENGTH;
+    // gopLength == 0 表示"未显式指定, 用后端默认" (session 层约定):
+    // 30 = 既有调优值 (60fps 下残影最多持续 0.5s)。
+    // 回填解析后的实际值, 供会话层日志显示与 GUI 读取。
+    m_config.gopLength =
+        (m_config.gopLength != 0) ? m_config.gopLength : 30;
+    encConfig.gopLength = m_config.gopLength;
     encConfig.frameIntervalP = 1;                      // 无 B 帧, 低延迟
     encConfig.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;  // CBR 码率控制
 

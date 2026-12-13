@@ -37,6 +37,35 @@ const char* BackendName(Backend b) {
     }
 }
 
+bool IsBackendAvailable(Backend b, std::string* reason) {
+    auto setReason = [&](const std::string& r) {
+        if (reason) *reason = r;
+    };
+
+    if (b == Backend::Nvenc) {
+        if (NvencAvailable()) return true;
+        setReason("未找到 NvEncodeAPI64.dll (需要 NVIDIA 显卡及较新驱动)");
+        return false;
+    }
+    if (b == Backend::Qsv) {
+        std::string probeError;
+        if (VplBackend::IsRuntimeAvailable(&probeError)) return true;
+        setReason(probeError);
+        return false;
+    }
+
+    // Auto: 任一后端可用即可 (实际选择顺序与 CreateEncoder 一致: NVENC 优先)
+    std::string nvencReason;
+    if (NvencAvailable()) return true;
+    nvencReason = "NVENC: 未找到 NvEncodeAPI64.dll (需要 NVIDIA 显卡及较新驱动)";
+    std::string qsvReason;
+    std::string probeError;
+    if (VplBackend::IsRuntimeAvailable(&probeError)) return true;
+    qsvReason = "QSV: " + probeError;
+    setReason("无可用编码后端 [AUTO] (" + nvencReason + "; " + qsvReason + ")");
+    return false;
+}
+
 CreateResult CreateEncoder(Backend choice, const EncoderConfig& config, ID3D11Device* device) {
     CreateResult result;
 

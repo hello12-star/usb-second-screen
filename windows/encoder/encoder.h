@@ -101,6 +101,15 @@ enum class Backend { Auto, Nvenc, Qsv };
 // 后端名 (日志/诊断用)
 const char* BackendName(Backend b);
 
+// 轻量探测: 该后端在此机器上是否可用 (只查运行时, 不创建编码会话, 零开销)。
+//   Nvenc -> NvEncodeAPI64.dll 是否存在
+//   Qsv   -> libvpl.dll 是否存在且导出齐全
+//   Auto  -> NVENC 或 QSV 任一可用即 true
+// reason: 不可用时输出可读原因; Auto 失败时汇总两路原因。
+// 用途: 会话层在初始化编码器前按"实际会选中的后端"取默认参数 (如 GOP);
+//       阶段二 GUI 启动前预检也复用此函数。
+bool IsBackendAvailable(Backend b, std::string* reason = nullptr);
+
 // 工厂: 探测并创建所选后端。
 //   - config/device 透传给所选后端的 Initialize
 //   - 失败时 encoder 为空, failReason 给出可读原因 (探测结果/初始化失败),
