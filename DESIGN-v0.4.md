@@ -264,3 +264,38 @@ CreateResult CreateEncoder(Backend choice, const EncoderConfig& cfg, ID3D11Devic
 5. `EncodeFrameAsync+SyncOperation` 逐帧同步（AsyncDepth=1）与 NVENC 低延迟路径语义一致。
 
 **遗留观察项**：GOP=30 下核显 IDR 密度高（每 5s 约 8-10 个 IDR），PC 段可再优化（对齐 NVENC GOP 策略或加大 GopPicSize）；VPS/SPS/PPS 警告每会话打印 2 次，可降噪。
+
+### 阶段二（2026-12-13）— 已完成，真机验收通过（提交 7ea2e66 + c2ae322）
+
+**WPF 控制软件**（`windows/ControlPanel/`，构建脚本 build.ps1，csc 直编 C# 5 + GAC 引用，无 VS 依赖）：
+
+- 主窗口：环境状态灯（VDD/adb/编码器三行）+ 参数区（显示器|分辨率 / 编码器|码率）+ 启动/停止/重新检测/安装 VDD + 日志区；分辨率下拉第一位「填充屏幕」特殊项；码率/分辨率标签蓝色 ? 弹说明
+- 环境预检：VDD 副屏枚举（UI 只列副屏）/ adb 设备列表 / 编码器深探测（`--probe-encoder --encoder X --monitor <名>`，真实初始化一次编码器，精确探出跨卡）
+- **分辨率切换（真机排查多日的最终方案）**：VDD 26.12.3 + Win11 25H2 (26200) 下 `ChangeDisplaySettingsExW` 按宿主进程门控——GUI 进程内恒败、csc 子 exe 恒败、powershell.exe 宿主恒成功（10/10）；且普通权限全部被拒，提权（admin）成功。最终链路：GUI → `Verb=runas` powershell 子进程（`UssModeSet.ps1`，弹一次 UAC）→ base64 内嵌 P/Invoke 库 `Assembly.Load(byte[])` 纯内存加载（零文件写入）。排查方法论教训见项目记忆 `vdd-modeswitch-powershell-delegate`
+- 启动链：adb 检查 → 杀残留 uss_app（VDD 被活跃采集占用时切换必败）→ 切分辨率 → 启动 uss_app → 等隧道 → 拉平板 App，全链 ~5s
+- VDD 一键安装：GitHub API 查 release → WebClient 下载 → pnputil 提权安装，失败兜底打开下载页（**未实测安装**，用户已装 26.12.3）
+- **GPU 环境检测接线**（c2ae322）：编码器预检失败且双卡 + NVENC 类失败时弹操作级指引（更新 N 卡驱动 / 切集显输出）；日志记录显示输出模式。UI 弹窗行为未真机验证（需 N 卡异常场景）
+
+**协议 CONFIG_VIDEO 18B→19B（fillMode，三端同步，向后兼容）**：PC→平板 19B 真机验证通过；uss_app 新参数 `--fill-mode fill|fit`，GUI 固定传 fill。**启动黑屏修复**：会话启动后 2s 内静态帧不跳过。
+
+**遗留**：GUI「填充屏幕」项在平板未连接时退化为保持当前模式（先握手取平板分辨率再切 VDD 需重构启动链时序，未做）。
+
+### 阶段三（2026-12-13）— 已完成，真机验收通过（提交 c4b6565 + f114b15）
+
+**协议**：新增 `CODEC_FALLBACK (0x34)`，Android→PC，负载 1B VideoCodec；旧 PC 端未知类型忽略，major 不升。**与 §4.2 原案的偏离**：原案「握手加 preferredCodec 能力位 + 降级重握手」不可行——握手只能由 PC 发起，平板无法触发重握手；改为运行时消息方案，效果等价且少一次握手往返。
+
+**三端实现**：
+- PC `session.cpp`：收到降级请求切 `videoCodec_` 重建编码器，CONFIG_VIDEO 自然下发新格式
+- 平板 `ScreenService.handleDecoderError` 三层分类：①无任何解码器 → 直接「暂未兼容」Dialog；②HEVC 失败且未降级过 → 本地降级 AVC + 发 CODEC_FALLBACK（会话内只发一次，CONFIG_VIDEO 确认后锁定）；③降级后仍失败 → Dialog（设备型号/Android 版本/视频参数/错误/邮箱/一键复制诊断）
+- **验收期发现的真 bug（f114b15 修复）**：`VideoDecoder.start` 内部 HEVC→AVC 候选回退成功时不触发 `onDecoderError`（静默降级），PC 仍发 HEVC 码流而平板 AVC 解码必然花屏。修复：`maybeStartDecoder` 按 `activeMime` 比对请求 mime，不一致时发 CODEC_FALLBACK 并更新 videoCodec
+
+**真机验收（OPPO Pad 3，全部通过）**——用调试变体模拟解码器缺失（真机无法卸载单个硬件解码器；BuildConfig 开关 release 恒为 "none"）：
+
+| 验收项 | 变体 | 结果 |
+|---|---|---|
+| 正常路径不受影响 | debug 原版 | ✅ 用户双击确认，NVENC+H.265 全链正常 |
+| 握手层 H.264 回退 | noHevc（握手报不支持） | ✅ PC 直接以 H.264 初始化，平板 AVC 解码正常 |
+| 运行时降级全链 | noHevcLate（握手报支持但初始化失败） | ✅ 平板静默降级 + CODEC_FALLBACK → PC 重建 H.264 → 双端 H.264 出帧 |
+| 暂未兼容 Dialog | noDecoder（全不可用） | ✅ 分类文案/邮箱/复制诊断/断开全部工作（uiautomator 验证） |
+
+**遗留**：双实例并发时 uss_app.log 文件占用报「日志文件打开失败」（单实例正常）；GUI 双实例检测未做，不阻塞。
