@@ -36,4 +36,13 @@
     <string name="action_pause">暂停</string>
     <string name="action_resume">恢复</string>
     <string name="action_disconnect">断开</string>
+
+    <!-- 兼容报错 (v0.4.3 阶段三) -->
+    <string name="compat_dialog_title">暂未兼容此设备</string>
+    <string name="compat_dialog_no_decoder">平板没有可用的视频硬件解码器 (H.265/H.264 均不可用)。</string>
+    <string name="compat_dialog_init_failed">视频解码器初始化失败, 降级 H.264 后仍失败。</string>
+    <string name="compat_dialog_email">反馈邮箱: 3155662422@qq.com</string>
+    <string name="compat_dialog_copy">复制诊断信息</string>
+    <string name="compat_dialog_copied">诊断信息已复制</string>
+    <string name="status_decoder_fallback">已降级 H.264 解码 (已通知电脑端切换编码格式)</string>
 </resources>

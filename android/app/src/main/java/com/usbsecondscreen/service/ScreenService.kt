@@ -150,6 +150,15 @@ class ScreenService : Service() {
     @Volatile
     private var videoHeight = 0
 
+    // v0.4.3 阶段三: 解码器兼容性状态
+    // codecFallbackRequested: 本会话已向 PC 发过 CODEC_FALLBACK (只发一次, 防循环)
+    // codecFallbackFatal: 降级 H.264 后仍失败 → 弹「暂未兼容」Dialog
+    @Volatile
+    private var codecFallbackRequested = false
+
+    @Volatile
+    private var codecFallbackFatal = false
+
     // v0.4.1: 笔记本主屏分辨率 (letterbox 基准比例来源; 0 = 旧 PC 未提供, 降级用视频比例)
     @Volatile
     private var primaryWidth = 0
@@ -381,6 +390,9 @@ class ScreenService : Service() {
         if (adb.isConnected()) return
         val running = connectThread
         if (running != null && running.isAlive) return
+        // 新连接会话重置兼容性状态 (v0.4.3): 降级请求与致命标记只针对单次会话
+        codecFallbackRequested = false
+        codecFallbackFatal = false
         postState(State.CONNECTING, getString(R.string.status_connecting))
         connectThread = Thread({
             // 首次连接失败不回调 onDisconnected, 直接给用户可读提示
@@ -525,6 +537,10 @@ class ScreenService : Service() {
             videoCodec = config.codec
             videoFps = config.fps
             videoBitrateBps = config.bitrate
+            // v0.4.3: PC 端已按降级请求切换编码格式并下发新配置 — 若新格式与
+            // 本地降级格式一致, 兼容性状态保持; 若 PC 切回了别的格式 (少见),
+            // 允许下次失败再次发起降级请求 (只发一次的限制按格式记忆)
+            if (config.codec == VideoCodec.H264.code) codecFallbackRequested = true
             if (decoder.isRunning()) {
                 if (needRebuild) {
                     // 仅当分辨率或编码格式变化时重建解码器, 避免调码率/帧率时闪屏
@@ -595,6 +611,10 @@ class ScreenService : Service() {
             adb.sendFrame(ProtocolCodec.encodeRequestIdr())
         }
 
+        override fun onDecoderError(error: Exception) {
+            handleDecoderError(error)
+        }
+
         // 丢帧统计: 低频输出 (每 600 帧约 10 秒), 仅用于异常排查,
         // 不参与任何业务逻辑。
         private var statTick = 0L
@@ -622,10 +642,85 @@ class ScreenService : Service() {
                 fpsWindowCount = 0
             }
         }
+    }
 
-        override fun onDecoderError(error: Exception) {
-            postState(State.CONNECTED, getString(R.string.status_connected))
+    // ==================== 解码器兼容报错 (v0.4.3 阶段三) ====================
+
+    /**
+     * 解码器错误分类处理 (onDecoderError 回调, 解码线程):
+     *
+     *  1. 无任何可用解码器 (H.265/H.264 均缺) → 直接弹「暂未兼容」Dialog;
+     *  2. 首选格式初始化失败且尚未降级过 → 本地降级 AVC 重启解码 (画面不断),
+     *     同时发 CODEC_FALLBACK 请求 PC 端切编码格式 (PC 重建编码器后下发
+     *     CONFIG_VIDEO, 会话回到正常路径);
+     *  3. 已降级过仍失败 → 弹「暂未兼容」Dialog (设备型号/Android 版本/错误)。
+     *
+     * 弹窗经 post 跳主线程; 状态条同步更新分类文案。
+     */
+    private fun handleDecoderError(error: Exception) {
+        android.util.Log.e("USS-Svc", "decoder error: ${error.message}", error)
+        val msg = error.message ?: ""
+        val noDecoder = msg.contains("无可用视频解码器")
+        val isHevcFailure = videoCodec != VideoCodec.H264.code
+
+        if (!noDecoder && isHevcFailure && !codecFallbackRequested) {
+            // 阶段三第 2 步: 降级 H.264 重启解码 + 通知 PC 切编码格式
+            codecFallbackRequested = true
+            adb.sendFrame(ProtocolCodec.encodeCodecFallback(VideoCodec.H264))
+            postState(State.CONNECTED, getString(R.string.status_decoder_fallback))
+            synchronized(decoderLock) {
+                videoCodec = VideoCodec.H264.code
+                if (surface != null) maybeStartDecoder()
+            }
+            android.util.Log.w("USS-Svc", "HEVC 解码失败, 已降级 H.264 并通知 PC: ${error.message}")
+            return
         }
+
+        // 阶段三第 3 步: 降级后仍失败 (或根本无解码器) → 暂未兼容
+        if (codecFallbackFatal) return  // 只弹一次
+        codecFallbackFatal = true
+        val reason = if (noDecoder) getString(R.string.compat_dialog_no_decoder)
+                     else getString(R.string.compat_dialog_init_failed)
+        val diag = buildCompatDiagnostics(reason, error)
+        android.util.Log.e("USS-Svc", "暂未兼容: $diag")
+        postState(State.DISCONNECTED, reason)
+        mainHandler.post { showCompatDialog(reason, diag) }
+    }
+
+    /** 诊断信息: 设备型号 / Android 版本 / 错误码 (一键复制给反馈邮箱) */
+    private fun buildCompatDiagnostics(reason: String, error: Exception): String {
+        val sb = StringBuilder()
+        sb.appendLine("USB Second Screen 兼容性诊断")
+        sb.appendLine("设备型号: ${Build.MANUFACTURER} ${Build.MODEL}")
+        sb.appendLine("Android 版本: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        sb.appendLine("请求格式: H.265, 降级状态: ${if (codecFallbackRequested) "已降级 H.264" else "未降级"}")
+        sb.appendLine("视频参数: ${videoWidth}x${videoHeight}@${videoFps}")
+        sb.appendLine("失败原因: $reason")
+        sb.appendLine("错误: ${error.javaClass.simpleName}: ${error.message}")
+        // PC 端 Log.Tail() 的诊断源在 PC 侧日志文件; 平板侧附最近 logcat 由
+        // 用户从反馈渠道提供 (阶段三 Dialog 只保证一键复制本机诊断)。
+        return sb.toString()
+    }
+
+    /** 「暂未兼容」Dialog (主线程): 原因 + 邮箱 + 一键复制诊断信息 */
+    private fun showCompatDialog(reason: String, diagnostics: String) {
+        val activity = displayView?.context as? android.app.Activity ?: return
+        if (activity.isFinishing || activity.isDestroyed) return
+        android.app.AlertDialog.Builder(activity)
+            .setTitle(R.string.compat_dialog_title)
+            .setMessage("$reason\n\n${getString(R.string.compat_dialog_email)}")
+            .setPositiveButton(R.string.compat_dialog_copy) { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("uss-diagnostics", diagnostics))
+                android.widget.Toast.makeText(
+                    activity, R.string.compat_dialog_copied, android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton(R.string.settings_disconnect) { _, _ ->
+                stopSelf()
+            }
+            .setCancelable(false)
+            .show()
     }
 
     /** VideoSurfaceView 回调 → 解码器 / 协议 */

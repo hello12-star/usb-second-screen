@@ -42,6 +42,10 @@ enum class CtrlMsgType(val code: Int) {
     VIDEO_STATS(0x31),          // Android → Windows
     BITRATE_ADAPT(0x32),        // 双向
     FPS_ADAPT(0x33),            // Android → Windows (目标帧率调整)
+    // Android → Windows (v0.4.3 阶段三): 解码器运行时降级请求,
+    // 负载 = [codec 1B]。平板 HEVC 解码器初始化失败时发送,
+    // 旧 PC 端未知类型忽略, 向后兼容。
+    CODEC_FALLBACK(0x34),
 
     // 鼠标指针 (Windows → Android)
     // DXGI 桌面图像不含指针, PC 端上报坐标, 由 CursorOverlayView 叠加绘制
@@ -595,6 +599,16 @@ object ProtocolCodec {
         val body = newLeBuffer(4)
         body.putInt(bitrateBps)
         return encodeCtrlFrame(CtrlMsgType.BITRATE_ADAPT.code, body.array())
+    }
+
+    /**
+     * 构造 CODEC_FALLBACK 完整帧 (v0.4.3 阶段三, Android → Windows):
+     * 负载 = [codec 1B], 请求 PC 端切换编码格式 (通常 HEVC → H.264) 并重建编码器。
+     */
+    fun encodeCodecFallback(codec: VideoCodec): ByteArray {
+        val body = newLeBuffer(1)
+        body.put(codec.code.toByte())
+        return encodeCtrlFrame(CtrlMsgType.CODEC_FALLBACK.code, body.array())
     }
 
     // 注: FPS_ADAPT (0x33) 协议类型保留, 但平板端不提供 Hz 调整

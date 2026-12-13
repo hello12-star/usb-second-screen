@@ -1253,6 +1253,25 @@ void Session::onControlMessage(protocol::CtrlMsgType type, const uint8_t* data,
         break;
     }
 
+    case protocol::CtrlMsgType::CODEC_FALLBACK: {
+        // 平板解码器运行时降级请求 (v0.4.3 阶段三): HEVC 解码器初始化失败,
+        // 平板已本地降级 AVC 解码, 请求 PC 端切换编码格式重建编码器。
+        protocol::VideoCodec codec = protocol::VideoCodec::H264;
+        if (!codec::decodeCodecFallback(data, length, codec)) {
+            LogWarn("解析 CodecFallback 失败");
+            return;
+        }
+        if (videoCodec_ == codec) {
+            LogInfo("收到降级请求但当前已是 %s, 忽略", codecName(codec));
+            break;
+        }
+        LogWarn("收到解码器降级请求: %s -> %s, 将重建编码器",
+                codecName(videoCodec_), codecName(codec));
+        videoCodec_ = codec;
+        pendingEncoderRebuild_.store(true);
+        break;
+    }
+
     case protocol::CtrlMsgType::BITRATE_ADAPT: {
         // 协议未定义该消息的结构体: 约定 payload 前 4 字节为 uint32 小端新码率 (bps)。
         // 负载不足时忽略, 保持当前码率。

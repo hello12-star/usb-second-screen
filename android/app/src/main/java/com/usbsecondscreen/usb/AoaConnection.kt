@@ -87,6 +87,7 @@ class AoaConnection(
             CtrlMsgType.DISCONNECT.code to 0,           // 空负载
             CtrlMsgType.CONFIG_VIDEO.code to 18,        // 4+4+4+4+1+1
             CtrlMsgType.BITRATE_ADAPT.code to 4,        // u32 targetBitrate
+            CtrlMsgType.CODEC_FALLBACK.code to 1,       // v0.4.3: codec 1B (PC 不会发, 收录防错位)
         )
 
         /**

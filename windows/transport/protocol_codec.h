@@ -102,6 +102,11 @@ bool decodeVideoConfig(const uint8_t* data, size_t size, protocol::VideoConfig& 
 std::vector<uint8_t> encodeVideoStats(const protocol::VideoStats& msg);
 bool decodeVideoStats(const uint8_t* data, size_t size, protocol::VideoStats& out);
 
+// 解码器降级请求 (Android → PC, v0.4.3 阶段三): 平板 HEVC 初始化失败时请求
+// PC 切换编码格式 (负载 = [codec 1B]); 旧 PC 端未知类型忽略, 向后兼容
+std::vector<uint8_t> encodeCodecFallback(protocol::VideoCodec codec);
+bool decodeCodecFallback(const uint8_t* data, size_t size, protocol::VideoCodec& out);
+
 std::vector<uint8_t> encodeOrientationChange(const protocol::OrientationChange& msg);
 bool decodeOrientationChange(const uint8_t* data, size_t size, protocol::OrientationChange& out);
 

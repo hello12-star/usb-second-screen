@@ -80,6 +80,11 @@ enum class CtrlMsgType : uint8_t {
     VIDEO_STATS        = 0x31,   // Android → Windows (解码统计)
     BITRATE_ADAPT      = 0x32,   // 双向 (码率调整)
     FPS_ADAPT          = 0x33,   // Android → Windows (目标帧率调整, 4B u32 fps)
+    // Android → Windows (解码器运行时降级请求, v0.4.3 阶段三):
+    // 平板 HEVC 解码器存在但初始化失败时, 本地降级 AVC 解码的同时发此消息,
+    // 请求 PC 端把编码格式切到负载指定的 VideoCodec 并重建编码器。
+    // 负载 = [codec 1B] (VideoCodec)。旧 PC 端未知类型忽略, 向后兼容。
+    CODEC_FALLBACK     = 0x34,
 
     // 鼠标指针 (Windows → Android)
     // DXGI Desktop Duplication 的桌面图像不含鼠标指针 (API 设计如此),

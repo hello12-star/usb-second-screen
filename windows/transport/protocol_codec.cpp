@@ -376,6 +376,36 @@ bool decodeVideoConfig(const uint8_t* data, size_t size, protocol::VideoConfig& 
 
 // ==================== 解码统计 (A6 延迟标定) ====================
 
+// 解码器降级请求 (Android → PC, v0.4.3 阶段三): 负载 = [codec 1B]
+constexpr uint16_t kCodecFallbackLen = 1;
+
+std::vector<uint8_t> encodeCodecFallback(protocol::VideoCodec codec) {
+    std::vector<uint8_t> body;
+    body.reserve(kCodecFallbackLen);
+    putU8(body, static_cast<uint8_t>(codec));
+    return makeCtrlFrame(CtrlMsgType::CODEC_FALLBACK, body);
+}
+
+bool decodeCodecFallback(const uint8_t* data, size_t size, protocol::VideoCodec& out) {
+    if (!beginCtrlFrame(data, size, CtrlMsgType::CODEC_FALLBACK, kCodecFallbackLen)) {
+        return false;
+    }
+    size_t offset = sizeof(protocol::CtrlHeader);
+    uint8_t codec = 0;
+    if (!getU8(data, size, offset, codec)) {
+        return false;
+    }
+    switch (codec) {
+    case static_cast<uint8_t>(protocol::VideoCodec::H264):
+    case static_cast<uint8_t>(protocol::VideoCodec::H265):
+    case static_cast<uint8_t>(protocol::VideoCodec::AV1):
+        out = static_cast<protocol::VideoCodec>(codec);
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::vector<uint8_t> encodeVideoStats(const protocol::VideoStats& msg) {
     std::vector<uint8_t> body;
     body.reserve(kVideoStatsLen);
