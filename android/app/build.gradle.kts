@@ -31,6 +31,22 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // v0.4 阶段四: release APK 固定 keystore 签名 (DESIGN §5)。
+            // 口令/路径经 KEYSTORE_* 环境变量注入, 不进仓库; 未设置时
+            // CI 退回 debug 签名 (仅编译验证, 不发 Release)。
+            val ksFile = System.getenv("KEYSTORE_FILE")
+            val ksPass = System.getenv("KEYSTORE_PASS")
+            if (ksFile != null && ksPass != null) {
+                signingConfigs {
+                    create("release") {
+                        storeFile = file(ksFile)
+                        storePassword = ksPass
+                        keyAlias = System.getenv("KEYSTORE_ALIAS") ?: "uss-release"
+                        keyPassword = System.getenv("KEYSTORE_KEYPASS") ?: ksPass
+                    }
+                }
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         // 阶段三验收用调试变体: 模拟平板解码器缺失场景 (真机无法卸载单个硬件解码器)
         //   "noHevc"     = HEVC 握手即不可用 (验证 PC 端握手层回退 H.264)
