@@ -385,6 +385,29 @@ namespace Uss.ControlPanel
                         SetStatus(_statusEncoder, EncoderProbe.HumanText(probe).Split('\n')[0], false);
                         Log.Warn("编码器预检未通过: category={0} reason={1}",
                             probe.Category, probe.Reason);
+
+                        // GPU 环境检测 (DESIGN §3 需求 1+3): 双卡 + N 卡驱动异常时
+                        // 给操作级指引 (更新驱动 / 切集显输出), 不让用户面对裸报错。
+                        var gpu = GpuEnvironment.Detect();
+                        if (gpu != null)
+                        {
+                            Log.Info("GPU 环境: {0}; 适配器: {1}",
+                                gpu.OutputModeText(),
+                                string.Join(" | ", gpu.AdapterNames));
+                            var advice = gpu.NvencFailureAdvice();
+                            // 仅 NVENC 相关失败且确为双卡时弹指引; 其他 category
+                            // (monitor-not-found/exe-missing 等) 有各自的明确文案
+                            var nvencRelated = probe.Category == "nvenc-unavailable"
+                                || probe.Category == "auto-unavailable";
+                            if (advice != null && nvencRelated)
+                            {
+                                Dispatcher.BeginInvoke(new Action(() =>
+                                    MessageBox.Show(this, advice + "\n\n探测失败原因:\n"
+                                        + probe.Reason,
+                                        "编码器预检未通过", MessageBoxButton.OK,
+                                        MessageBoxImage.Warning)));
+                            }
+                        }
                     }
                 }));
                 }
