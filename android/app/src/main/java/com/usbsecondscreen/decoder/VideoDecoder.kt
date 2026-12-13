@@ -38,14 +38,32 @@ class VideoDecoder(private val listener: Listener) {
         /** 一帧已渲染到 Surface (releaseOutputBuffer(render=true) 之后) */
         fun onFrameRendered(ptsUs: Long) {}
 
-        /** 解码器异常 (创建/配置/运行失败) */
-        fun onDecoderError(error: Exception) {}
+        /**
+         * 解码器异常 (创建/配置/运行失败)。
+         * category 为结构化分类 (CompatibilityCategory), 上层据此分流,
+         * 不应解析 error.message 字符串 (文案随时会改, 不是稳定契约)。
+         */
+        fun onDecoderError(error: Exception, category: String) {}
 
         /**
          * 丢弃了一帧关键帧 (输入队列溢出/输入缓冲不可用)。
          * 建议上层发 REQUEST_IDR 控制消息向 PC 请求关键帧 (ProtocolCodec.encodeRequestIdr)。
          */
         fun onKeyFrameLost() {}
+    }
+
+    /**
+     * 解码器错误结构化分类 (onDecoderError.category, 替代消息字符串匹配):
+     *   NO_DECODER      — 所有候选格式均无解码器 (缺硬件/系统裁剪)
+     *   CREATE_FAILED   — 候选存在但 createDecoderByType/configure 失败
+     *   RUNTIME_FAILED  — 运行中异常退出 (decodeLoop catch 路径)
+     *   INVALID_PARAMS  — 非法尺寸等参数错误
+     */
+    object ErrorCategory {
+        const val NO_DECODER = "no_decoder"
+        const val CREATE_FAILED = "create_failed"
+        const val RUNTIME_FAILED = "runtime_failed"
+        const val INVALID_PARAMS = "invalid_params"
     }
 
     companion object {
@@ -120,8 +138,11 @@ class VideoDecoder(private val listener: Listener) {
         }
 
         /** 验收调试开关 (见 build.gradle.kts 变体定义): "none"=正常路径 */
-        private val FORCE_CODEC_UNAVAILABLE: String =
-            try { com.usbsecondscreen.BuildConfig.FORCE_CODEC_UNAVAILABLE } catch (_: Exception) { "none" }
+        private val FORCE_CODEC_UNAVAILABLE: String by lazy {
+            try { Class.forName("com.usbsecondscreen.BuildConfig")
+                .getField("FORCE_CODEC_UNAVAILABLE").get(null) as? String ?: "none" }
+            catch (_: Exception) { "none" }
+        }
     }
 
     /** 待解码帧 (输入队列元素); arrivalUs 为 A6 延迟标定的到达时刻 (System.nanoTime us) */
@@ -170,7 +191,10 @@ class VideoDecoder(private val listener: Listener) {
         // 自愈: 无条件释放残留 codec (异常退出/EOS 退出可能未释放)
         shutdownForRestart()
         if (width <= 0 || height <= 0) {
-            listener.onDecoderError(IllegalArgumentException("非法视频尺寸: ${width}x${height}"))
+            listener.onDecoderError(
+                IllegalArgumentException("非法视频尺寸: ${width}x${height}"),
+                ErrorCategory.INVALID_PARAMS
+            )
             return false
         }
 
@@ -198,7 +222,10 @@ class VideoDecoder(private val listener: Listener) {
         }
         val created = decoder
         if (created == null || usedMime == null) {
-            listener.onDecoderError(IOException("无可用视频解码器: $candidates"))
+            listener.onDecoderError(
+                IOException("无可用视频解码器: $candidates"),
+                ErrorCategory.NO_DECODER
+            )
             return false
         }
 
@@ -221,7 +248,7 @@ class VideoDecoder(private val listener: Listener) {
             created.start()
         } catch (e: Exception) {
             created.release()
-            listener.onDecoderError(e)
+            listener.onDecoderError(e, ErrorCategory.CREATE_FAILED)
             return false
         }
 
@@ -399,7 +426,7 @@ class VideoDecoder(private val listener: Listener) {
         } catch (e: Exception) {
             // 异常退出: 必须释放解码器, 不能只置 running=false (否则残留实例占住 Surface producer)
             stopInternal()
-            listener.onDecoderError(e)
+            listener.onDecoderError(e, ErrorCategory.RUNTIME_FAILED)
         }
     }
 

@@ -77,17 +77,22 @@ class AoaConnection(
         private const val FLAGS_RESERVED_MASK = FrameFlag.RESERVED_MASK
 
         /**
-         * PC→Android 控制类型固定负载长度表 (与 uss_protocol.h 结构体一致)。
+         * PC→Android 控制类型 → 允许的负载长度集合 (与 uss_protocol.h 结构体一致)。
          * 仅收录 PC 下行方向可能出现的控制消息, 用于与视频帧解复用。
-         * BITRATE_ADAPT (0x32): 双向消息, 负载 = [targetBitrate u32 LE] = 4 字节。
+         *
+         * 值为 Set (审查修复): 同类型多长度并存 (协议扩展双长度兼容), 精确匹配
+         * 任一长度即按控制帧消费。此前单长度表随协议演进脱节 (HANDSHAKE_REQUEST
+         * 19→27, CONFIG_VIDEO 18→19) 导致 AOA 路径把控制帧误当视频帧。
+         *
+         * 注: BITRATE_ADAPT 是 Android→PC 方向, PC 端不下发, 不收录
+         * (旧版误收录 4B — 视频帧头前 3 字节偶然命中 [0x32][04 00] 的概率
+         * 约 2^-24 且 Flags 校验兜底, 但白名单应只含真实下行类型)。
          */
-        private val PC_CTRL_PAYLOAD_LENGTHS: Map<Int, Int> = mapOf(
-            CtrlMsgType.HANDSHAKE_REQUEST.code to 19,   // 1+1+4+4+4+1+4
-            CtrlMsgType.HEARTBEAT.code to 9,            // 8+1
-            CtrlMsgType.DISCONNECT.code to 0,           // 空负载
-            CtrlMsgType.CONFIG_VIDEO.code to 18,        // 4+4+4+4+1+1
-            CtrlMsgType.BITRATE_ADAPT.code to 4,        // u32 targetBitrate
-            CtrlMsgType.CODEC_FALLBACK.code to 1,       // v0.4.3: codec 1B (PC 不会发, 收录防错位)
+        private val PC_CTRL_PAYLOAD_LENGTHS: Map<Int, Set<Int>> = mapOf(
+            CtrlMsgType.HANDSHAKE_REQUEST.code to setOf(19, 27),  // 旧版 19 / v0.4.1+ 27
+            CtrlMsgType.HEARTBEAT.code to setOf(9),               // 8+1
+            CtrlMsgType.DISCONNECT.code to setOf(0),              // 空负载
+            CtrlMsgType.CONFIG_VIDEO.code to setOf(18, 19),       // 旧版 18 / v0.4.2+ 19(+fillMode)
         )
 
         /**
@@ -193,9 +198,9 @@ class AoaConnection(
                 // 两种帧格式都以 3 字节起始, 先取帧头候选
                 val head = reader.readExact(CTRL_HEADER_SIZE)
                 val ctrl = ProtocolCodec.decodeCtrlHeader(head)
-                val expectedLength = ctrl?.let { PC_CTRL_PAYLOAD_LENGTHS[it.type] }
+                val expectedLengths = ctrl?.let { PC_CTRL_PAYLOAD_LENGTHS[it.type] }
 
-                if (ctrl != null && expectedLength == ctrl.length) {
+                if (ctrl != null && expectedLengths != null && ctrl.length in expectedLengths) {
                     // ---- 控制消息: [Type][Length][Payload] ----
                     val payload = reader.readExact(ctrl.length)
                     listener.onControlMessage(ctrl.type, payload)

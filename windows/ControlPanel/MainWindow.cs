@@ -520,16 +520,19 @@ namespace Uss.ControlPanel
 
         private string FindUssApp()
         {
-            // 控制软件与 uss_app.exe 同目录分发 (DESIGN §3)
+            // 控制软件与 uss_app.exe 同目录分发 (DESIGN §3)。
+            // 开发机备选路径从环境变量取 (USS_DEV_USSAPP), 不硬编码绝对路径 —
+            // 硬编码仓库路径泄露开发机目录结构, 且换机器即失效。
             var exeDir = AppDomain.CurrentDomain.BaseDirectory;
             var candidates = new[]
             {
                 Path.Combine(exeDir, "uss_app.exe"),
                 Path.Combine(exeDir, "..\\build\\bin\\uss_app.exe"),
-                @"D:\deepseekHarness_workspace\usb-second-screen\windows\build\bin\uss_app.exe" // 开发机
+                Environment.GetEnvironmentVariable("USS_DEV_USSAPP") ?? ""
             };
             foreach (var c in candidates)
-                if (System.IO.File.Exists(c)) return System.IO.Path.GetFullPath(c);
+                if (!string.IsNullOrEmpty(c) && System.IO.File.Exists(c))
+                    return System.IO.Path.GetFullPath(c);
             return candidates[0]; // 不存在也返回, Probe 会给出明确错误
         }
 
@@ -627,10 +630,35 @@ namespace Uss.ControlPanel
                         Log.Info("隧道已建立, 启动平板 App...");
                         AdbBridge.StartApp(serial);
                         Log.Info("平板 App 已拉起");
+                        // 拉起后二次确认 uss_app 存活 (审查确认): uss_app 首帧初始化
+                        // 失败会秒退, 此处不发现则 GUI 显示假成功、停止按钮恒禁用。
+                        Thread.Sleep(1500);
+                        if (!_launcher.IsRunning)
+                        {
+                            Log.Error("uss_app 在平板 App 拉起后退出 (exit={0}), 请查看日志",
+                                _launcher.ExitCode);
+                            Dispatcher.BeginInvoke(new Action(() =>
+                                MessageBox.Show(this,
+                                    "PC 端进程已退出 (退出码 " + _launcher.ExitCode + ")。\n"
+                                    + "常见原因: 编码器初始化失败 / 虚拟显示器被占用。\n"
+                                    + "详见运行日志。",
+                                    "启动未完成", MessageBoxButton.OK, MessageBoxImage.Warning)));
+                        }
                     }
                     else
                     {
-                        Log.Warn("隧道 20s 未就绪 (进程存活={0}), 请查看日志", _launcher.IsRunning);
+                        // 隧道超时 (审查确认): 半启动状态必须可停止、可复盘。
+                        // 平板 App 未拉起 (与旧版一致); GUI 不主动杀 uss_app —
+                        // 用户可点「停止」清理, 进程存活时停止按钮保持可用。
+                        Log.Warn("隧道 20s 未就绪 (进程存活={0}), 请查看日志或点停止重试",
+                            _launcher.IsRunning);
+                        Dispatcher.BeginInvoke(new Action(() =>
+                            MessageBox.Show(this,
+                                "隧道建立超时, 投屏未开始。\n\n"
+                                + (_launcher.IsRunning
+                                    ? "PC 端仍在运行, 可点「停止」清理后重试。"
+                                    : "PC 端进程已退出, 请查看运行日志排查原因。"),
+                                "启动未完成", MessageBoxButton.OK, MessageBoxImage.Warning)));
                     }
                 }
                 catch (Exception ex)

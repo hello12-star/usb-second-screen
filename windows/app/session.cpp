@@ -720,7 +720,7 @@ void Session::sendVideoConfig() {
     config.height = videoHeight_;
     config.bitrate = bitrateBps_;
     config.fps = opts_.fps;
-    config.codec = static_cast<uint8_t>(videoCodec_);
+    config.codec = static_cast<uint8_t>(videoCodec_.load());
     config.lowLatency = 1;
     config.fillMode = opts_.fillMode;  // v0.4.2: GUI 填充屏幕选项下发
 
@@ -858,13 +858,26 @@ int Session::run() {
             continue;
         }
 
-        // ---- 只重建编码器 (码率调整 / 重新握手后的编码格式变化) ----
+        // ---- 只重建编码器 (码率调整 / 重新握手后的编码格式变化 / 降级请求) ----
         if (pendingEncoderRebuild_.exchange(false)) {
             std::string error;
+            const protocol::VideoCodec prevCodec = videoCodec_.load();
             LogInfo("正在重建编码器 (%s, %.2f Mbps)...", codecName(videoCodec_),
                     static_cast<double>(bitrateBps_) / 1000000.0);
             if (!rebuildPipeline(false, &error)) {
-                LogError("重建编码器失败: %s", error.c_str());
+                LogError("重建编码器失败 (%s): %s", codecName(prevCodec), error.c_str());
+                // 降级请求触发的重建失败不直接判死 (审查确认): 平板已降级 AVC
+                // 在等 H.264, 进程退出 = 会话死亡。HEVC 路径刚刚是成功的, 若
+                // 本轮 videoCodec_ 与重建前不同 (即降级切换过), 回退旧格式重建
+                // 一次; 回退后仍失败才 fatal。码率/帧率触发的重建 (格式未变)
+                // 保持原 fatal 语义。
+                if (videoCodec_.load() != prevCodec) {
+                    LogWarn("回退编码格式 %s -> %s 重试重建", codecName(videoCodec_),
+                            codecName(prevCodec));
+                    videoCodec_.store(prevCodec);
+                    pendingEncoderRebuild_.store(true);
+                    continue;
+                }
                 fatalError_ = true;
                 break;
             }
@@ -1261,13 +1274,13 @@ void Session::onControlMessage(protocol::CtrlMsgType type, const uint8_t* data,
             LogWarn("解析 CodecFallback 失败");
             return;
         }
-        if (videoCodec_ == codec) {
+        if (videoCodec_.load() == codec) {
             LogInfo("收到降级请求但当前已是 %s, 忽略", codecName(codec));
             break;
         }
         LogWarn("收到解码器降级请求: %s -> %s, 将重建编码器",
                 codecName(videoCodec_), codecName(codec));
-        videoCodec_ = codec;
+        videoCodec_.store(codec);
         pendingEncoderRebuild_.store(true);
         break;
     }

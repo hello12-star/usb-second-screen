@@ -244,8 +244,11 @@ private:
     bool handshakeReceived_ = false;
     protocol::HandshakeResponse handshakeResponse_{};
 
-    // ---- 已协商的会话参数 (主线程写) ----
-    protocol::VideoCodec videoCodec_ = protocol::VideoCodec::H265;
+    // ---- 已协商的会话参数 ----
+    // videoCodec_: 主线程写 (selectCodec) / transport worker 写 (CODEC_FALLBACK),
+    // 双方读。枚举底层为 uint8_t, 用 atomic 消除数据竞争 (审查确认);
+    // 读写点统一 .load()/.store(), 无复合操作不涉及原子序问题。
+    std::atomic<protocol::VideoCodec> videoCodec_{protocol::VideoCodec::H265};
     uint32_t videoWidth_ = 0;    // 采集源/上报宽度
     uint32_t videoHeight_ = 0;
     uint32_t encoderWidth_ = 0;  // 编码器当前配置的分辨率 (用于检测变化)
