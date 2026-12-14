@@ -40,3 +40,4 @@ dist/
 tools/*.exe
 tools/*.png
 windows/ControlPanel/out/
+windows/ControlPanel/lp.exe

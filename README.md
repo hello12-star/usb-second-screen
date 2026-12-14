@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Turn an Android tablet into a wired extended monitor for Windows over a single USB cable — no Wi-Fi, no local network required. Supports high refresh rate (90 fps tested), synchronized cursor composition, adaptive bitrate, and in-app settings.
+Turn an Android tablet into a wired extended monitor for Windows over a single USB cable — no Wi-Fi, no local network required. 2800×2000@60fps verified with zero dropped frames, touch passthrough, same-frame cursor composition, and adaptive bitrate.
 
 **New in v0.4: graphical control panel** — double-click `UssControlPanel.exe` for environment precheck, resolution switching, encoder selection and one-click streaming. No command line needed.
 
@@ -113,11 +113,12 @@ Intel iGPU (oneVPL, iGPU-only output mode) reaches P50 ~61 ms end-to-end — sam
 | Graphical control panel | ✅ | Precheck / one-click VDD install / resolution / encoder |
 | Hardware encode & decode | ✅ | NVENC + oneVPL dual backend, H.265 → H.264 auto fallback |
 | Same-frame cursor composition | ✅ | No ghosting while dragging across screens |
-| Fill mode | ✅ | PC-driven FILL (stretch) / FIT (letterbox) |
+| Fill mode | ✅ | PC-driven FILL (stretch, GUI default); FIT (letterbox) is a `--fill-mode fit` debug option |
 | Adaptive bitrate & latency observability | ✅ | Via VIDEO_STATS and heartbeat RTT |
 | Incompatible-device dialog | ✅ | Categorized errors + one-click diagnostics copy |
 | Tablet-side live settings | ✅ | Stream info / FPS badge / IDR refresh / disconnect |
-| Audio / touch / keyboard / stylus forwarding | ❌ | — |
+| Touch passthrough (tablet → PC) | ✅ | Single-touch mapped to mouse; stylus/multi-touch/keyboard ❌ |
+| Audio forwarding | ❌ | — |
 | Portrait / auto-rotate / AMD | ❌ | — |
 
 ---
