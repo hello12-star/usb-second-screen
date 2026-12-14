@@ -78,12 +78,18 @@ jobs:
         if: ${{ env.KEYSTORE_FILE == '' }}
         working-directory: android
         run: chmod +x gradlew && ./gradlew assembleDebug --console=plain
+      - name: Stage APK
+        run: |
+          mkdir -p apk-out
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk apk-out/app-release.apk
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk apk-out/app-debug.apk
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: |
-            android/app/build/outputs/apk/release/app-release.apk
-            android/app/build/outputs/apk/debug/app-debug.apk
+          path: apk-out/app-*.apk
           if-no-files-found: error
 
   release:
@@ -106,14 +112,20 @@ jobs:
       - name: Assemble release zip
         # 发布包布局 (交接文档): GUI exe + UssModeSet.ps1 + uss_app.exe 同目录;
         # uss_app.exe 旁需 mingw 运行时 DLL (CI 用 MSVC 无此依赖, 发行说明注明)
+        # APK 用 find 容错: upload-artifact@v4 多 path 下载按公共祖先展开,
+        # app-release.apk 可能落在 package/release/ 而非 package/ 顶层。
         run: |
           cp tools/start.ps1 tools/stop.ps1 README.md README.zh-CN.md LICENSE NOTICE package/
-          if [ -f package/app-release.apk ]; then
-            mv package/app-release.apk package/USBSecondScreen.apk
-            rm -f package/app-debug.apk
+          APK=$(find package -name "app-release.apk" -o -name "app-debug.apk" | head -1)
+          test -n "$APK" || { echo "ERROR: no APK in artifact"; exit 1; }
+          if echo "$APK" | grep -q "release"; then
+            mv "$APK" package/USBSecondScreen.apk
           else
-            mv package/app-debug.apk package/USBSecondScreen-debug.apk
+            mv "$APK" package/USBSecondScreen-debug.apk
           fi
+          # 清掉 download 展开的空层级目录 (apk/release 等)
+          find package -mindepth 1 -type d -empty -delete
+          ls -la package/
           cd package && zip -r "../usb-second-screen-${GITHUB_REF_NAME}.zip" .
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
