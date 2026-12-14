@@ -206,9 +206,9 @@ B1 → B2 → B3 → B4 → B5 → B6（Release v0.2.0）
 | D5 平板兼容报错 + H.264 回退 | ✅ 已完成（2026-12-13，c4b6565/f114b15） | CODEC_FALLBACK (0x34) 运行时降级 + 三层分类 + 「暂未兼容」Dialog；4 项验收全过（调试变体模拟解码器缺失） |
 | D6 多维稳定性审查修复 | ✅ 已完成（2026-12-13，ec2c0cb/d1763e3） | 4 维度对抗审查确认 7 缺陷全修（含 2 条数据竞争）；审查记录见项目记忆 |
 | D7 release keystore | ✅ 已完成（2026-12-13） | `KEYSTORE_FILE/PASS/ALIAS` 环境变量注入 signingConfig，keystore 不进仓库（gitignore）；本机验证 release APK 签名有效 |
-| D8 CI 打包 ControlPanel + release 签名 APK | ✅ 已完成（2026-12-13） | release.yml 三 job（C++/GUI/APK）+ 发布包布局更新；windows-build.yml 增加 GUI 编译验证。**CI 绿灯未验证**（需 push tag 触发） |
+| D8 CI 打包 ControlPanel + release 签名 APK | ✅ 已完成并验证（2026-12-14） | release.yml 三 job 全绿 + Release v0.4.0 发布成功；发布包内容已下载核对（APK 签名验签通过）。中途修复：v4 多 path artifact 下载按公共祖先展开导致 mv 失败（76c8a1f） |
 | D9 双语文档 + FAQ | ✅ 已完成（2026-12-13） | README/README.zh-CN 重写：GUI 主入口、编码器矩阵（AMD 不支持）、SmartScreen/UAC/兼容报错 FAQ、反馈邮箱 |
-| D10 发布 tag | ⬜ 待用户执行 | push tag `v0.4.0` 触发 release.yml → GitHub Release 自动打包 |
+| D10 发布 tag | ✅ 已完成（2026-12-14） | tag v0.4.0 → Release 已发布（usb-second-screen-v0.4.0.zip, 3.6MB, 含签名 APK + ControlPanel + uss_app） |
 
 **发布包内容**（release.yml Assemble release zip）：`UssControlPanel.exe` + `UssModeSet.ps1` + `uss_app.exe` + `USBSecondScreen.apk`（签名版）+ start/stop.ps1 + 双语 README。注意 CI 用 MSVC 无 mingw 运行时依赖；若切回 MinGW 构建，发布包需补 `libgcc_s_seh-1/libstdc++-6/libwinpthread-1` DLL（缺了报 0xC0000139）。
 
