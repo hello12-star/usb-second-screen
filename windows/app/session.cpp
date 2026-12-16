@@ -14,6 +14,11 @@
  *   - CapturedFrame.texture 是 ID3D11Texture2D*, 直接交给 NvencEncoder::Encode()。
  *   - EncodedPacket.flags 已是 uss::protocol::FrameFlag, 直接交给 sendVideoFrame()。
  *   - 时间戳统一用微秒 (CapturedFrame.ptsUs / EncodedPacket.ptsUs)。
+ *
+ * 本文件分段索引 (按 `// ==== 段名 ====` 搜索定位):
+ *   输入队列 / 日志工具 / 构造析构 / 启动 / 采集与编码初始化 / 握手 /
+ *   控制消息发送 / 主循环 / 统计 / 控制消息处理 / 链路状态回调 / 心跳线程 / 退出
+ *   (控制消息处理约 320 行、主循环约 370 行, 是最大的两段)
  */
 
 #include "session.h"

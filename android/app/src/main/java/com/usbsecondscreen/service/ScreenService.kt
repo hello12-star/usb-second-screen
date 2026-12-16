@@ -70,6 +70,11 @@ data class StreamInfo(
  * 数据流:
  *  Windows → adb reverse → AdbConnection 视频读线程 → onVideoFrame → VideoDecoder "uss-decode" → SurfaceView
  *  MotionEvent → TouchCollector "uss-input" → AdbConnection 控制写线程 → adb reverse → Windows
+ *
+ * 本文件分段索引 (按 `// ==== 段名 ====` 搜索定位):
+ *   生命周期 / 供 MainActivity 调用 / ADB 连接回调 / 协议处理 / 解码器管理 /
+ *   解码器兼容报错 / 暂停恢复 / 心跳 / VIDEO_STATS 周期上报 / 前台通知 /
+ *   常亮与唤醒锁 / 状态上报
  */
 
 class ScreenService : Service() {
