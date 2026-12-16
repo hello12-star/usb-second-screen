@@ -116,6 +116,7 @@ jobs:
         # app-release.apk 可能落在 package/release/ 而非 package/ 顶层。
         run: |
           cp tools/start.ps1 tools/stop.ps1 README.md README.zh-CN.md LICENSE NOTICE package/
+          cp "docs/安装与配置指南.txt" package/
           APK=$(find package -name "app-release.apk" -o -name "app-debug.apk" | head -1)
           test -n "$APK" || { echo "ERROR: no APK in artifact"; exit 1; }
           if echo "$APK" | grep -q "release"; then

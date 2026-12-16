@@ -16,7 +16,7 @@
 | **电脑显卡** | NVIDIA 独立显卡（GTX 10 系列及以上）**或** Intel 核显（纯核显输出模式） | NVENC + Intel oneVPL 双编码后端；**AMD 不支持** |
 | **Android 平板** | Android 8.0+ (API 26+)，支持 H.265 硬解 | 大多数主流平板均支持；H.265 不可用时自动降级 H.264 |
 | **USB 线材** | **支持数据传输的 USB 线**（推荐 USB 3.0+） | 仅充电线无法识别设备；建议直插电脑主板/机身接口 |
-| **ADB 工具** | `adb.exe` | 来自 [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools)（解压后放到 uss_app.exe 旁，或由控制面板自动识别） |
+| **ADB 工具** | `adb.exe` | 来自 [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools)（解压后放到 `UssControlPanel.exe` 同目录旁；控制面板会自动查找，详见《安装与配置指南》） |
 
 ### 编码器选择说明
 
@@ -35,17 +35,22 @@
 
 ### 第 1 步：安装虚拟显示器 (VDD)
 
-1. 双击 **`UssControlPanel.exe`**（首次运行 Windows SmartScreen 可能提示——点「更多信息」→「仍要运行」，见 FAQ）。
-2. 若「虚拟显示器」状态灯为红色，直接点 **「安装虚拟显示器 (VDD)...」** 按钮：自动从官方 GitHub 下载并安装（需联网 + 一次管理员确认）；或手动到 [VDD 官方 Releases](https://github.com/VirtualDrivers/Virtual-Display-Driver) 下载安装。
-3. 安装后在 **显示设置** 中把虚拟屏设为 **「扩展这些显示器」**。
+> 控制面板不自动下载/安装驱动。完整图文指引见压缩包里的 **`安装与配置指南.txt`**。
+
+1. 到 [VDD 官方 Releases](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases) 下载最新 `VirtualDisplayDriver-x64.Driver.Only.zip`（选 x64，不要选 ARM64）。
+2. 解压到非系统盘目录（如 `D:\VirtualDisplayDriver`），找到 `.inf` 文件 → 右键 → **安装**，UAC 点「是」。
+3. 在 **显示设置** 中把虚拟屏设为 **「扩展这些显示器」**，并关闭其 HDR。
    - *进阶（90/120 Hz 高刷）*：编辑 `C:\VirtualDisplayDriver\vdd_settings.xml` 添加对应分辨率与刷新率，设备管理器禁用再启用 VDD 驱动。
 
-### 第 2 步：平板开启 USB 调试并安装 App
+### 第 2 步：安装 ADB + 平板开启 USB 调试并安装 App
 
-1. **开启 USB 调试**：设置 → 关于本机 → 连点「版本号」7 次 → 开发者选项 → 打开「USB 调试」。
-2. **授权电脑**：USB 线连接后，平板弹窗勾选「始终允许」并点「允许」。
-3. **关闭后台限制**：设置 → 电池 / 应用管理 → USB Second Screen → 允许后台运行 / 自启动。
-4. **安装 APK**：把压缩包里的 `USBSecondScreen.apk` 传到平板安装（或首次投屏时按第 3 步自动安装）。
+1. **安装 ADB**：到 [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) 下载 platform-tools（或直链 `https://dl.google.com/android/repository/platform-tools-latest-windows.zip`），解压后把 `platform-tools` 文件夹放到 `UssControlPanel.exe` 同目录旁。
+2. **开启 USB 调试**：设置 → 关于本机 → 连点「版本号」7 次 → 开发者选项 → 打开「USB 调试」。
+3. **授权电脑**：USB 线连接后，平板弹窗勾选「始终允许」并点「允许」。
+4. **关闭后台限制**：设置 → 电池 / 应用管理 → USB Second Screen → 允许后台运行 / 自启动。
+5. **安装 APK**：把压缩包里的 `USBSecondScreen.apk` 传到平板安装（或首次投屏时按第 3 步自动安装）。
+
+装好后双击 **`UssControlPanel.exe`**（首次运行 SmartScreen 提示 →「更多信息」→「仍要运行」），确认三个状态灯全绿。
 
 ### 第 3 步：一键投屏
 
@@ -110,7 +115,7 @@ Intel 核显（oneVPL，纯核显输出模式）端到端 P50 ~61 ms，与 NVENC
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | 有线扩展显示 (Windows → Android) | ✅ 支持 | 锁定横屏显示 |
-| 图形控制面板 | ✅ 支持 | 环境预检 / VDD 一键安装 / 分辨率切换 / 编码器选择 |
+| 图形控制面板 | ✅ 支持 | 环境预检 / 分辨率切换 / 编码器选择 / 一键投屏 |
 | 硬件编解码 | ✅ 支持 | NVENC + Intel oneVPL 双后端，H.265 → H.264 自动降级 |
 | 鼠标指针同帧合成 | ✅ 支持 | 拖动/跨屏无残留 |
 | 画面填充模式 | ✅ 支持 | PC 端下发 FILL（铺满，GUI 固定）；FIT（letterbox）仅 `--fill-mode fit` 调试参数 |
@@ -154,6 +159,19 @@ cd android
 # release: 先设置 KEYSTORE_* 环境变量, 再 .\gradlew.bat assembleRelease
 ```
 
+### 开发者工具（`tools/`）
+
+调试/测量用脚本与探针（发布包只带 `start.ps1`/`stop.ps1`）：
+
+| 脚本 | 用途 |
+|---|---|
+| `start.ps1` / `stop.ps1` | 命令行一键启动 / 停止（GUI 已覆盖全部功能） |
+| `install-shortcuts.ps1` | 创建桌面/开始菜单快捷方式 |
+| `fps_test_window.ps1` | 在虚拟屏上开一个动态重绘窗口（测帧率用） |
+| `ibeam_test.ps1` | 文本光标 (I-beam) 渲染验证窗口 |
+| `dxgi_probe.cpp` | DXGI 采集链路探针 |
+| `uss_bench.cpp` | 采集/编码压测台 |
+
 ---
 
 ## 六、常见问题 (FAQ)
@@ -161,7 +179,7 @@ cd android
 - **双击 `UssControlPanel.exe` 弹「Windows 已保护你的电脑」(SmartScreen)**：
   程序未做代码签名（个人项目）。点 **「更多信息」→「仍要运行」** 即可；校验来源请认准本仓库官方 Releases 页。
 - **提示「未找到虚拟显示器 (副屏)」**：
-  控制面板点「安装虚拟显示器 (VDD)」；或设备管理器 → 显示适配器检查 VDD 是否被禁用。
+  按《安装与配置指南》第 1 步安装 VDD；或设备管理器 → 显示适配器检查 VDD 是否被禁用。
 - **分辨率切换弹 UAC**：正常行为。VDD 26.12.x + Win11 25H2 下模式切换需要管理员权限，每次实际切换分辨率弹一次；同分辨率不弹。
 - **编码器状态灯红色**：
   - 「NVENC 不可用」→ 更新 NVIDIA 驱动；
@@ -188,7 +206,7 @@ cd android
 
 | 组件 | 许可证 | 用途 |
 |---|---|---|
-| [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | MIT | 外部虚拟显示器驱动（不随仓库分发，控制面板一键安装） |
+| [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | MIT | 外部虚拟显示器驱动（不随仓库分发，按《安装与配置指南》手动安装） |
 | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT | 内置 NVENC 头文件（`third_party/nvenc12`） |
 | [oneVPL API headers](https://github.com/oneapi-src/oneVPL) | MIT | 内置 Intel oneVPL 头文件（`third_party/onevpl`） |
 | Windows SDK | — | D3D11、DXGI、MF、Winsock2 |

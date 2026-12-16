@@ -35,17 +35,22 @@ Turn an Android tablet into a wired extended monitor for Windows over a single U
 
 ### Step 1: Install the virtual display driver (VDD)
 
-1. Double-click **`UssControlPanel.exe`** (Windows SmartScreen may warn — click "More info" → "Run anyway", see FAQ).
-2. If the "Virtual display" status light is red, click **"Install VDD..."**: the panel downloads and installs from the official GitHub release (network + one admin confirmation needed). Or install manually from [VDD Releases](https://github.com/VirtualDrivers/Virtual-Display-Driver).
-3. In **Display settings**, set the virtual display to **Extend these displays**.
+> The control panel does not download or install drivers. See the bundled **`安装与配置指南.txt`** (Install & Setup Guide) for the full walkthrough.
+
+1. Go to [VDD Releases](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases) and download the latest `VirtualDisplayDriver-x64.Driver.Only.zip` (pick **x64**, not ARM64).
+2. Extract it to a non-system drive (e.g. `D:\VirtualDisplayDriver`), find the `.inf` file → right-click → **Install**, confirm the UAC prompt.
+3. In **Display settings**, set the virtual display to **Extend these displays**, and turn off HDR for it.
    - *Optional (90/120 Hz)*: add the resolution + refresh rate to `C:\VirtualDisplayDriver\vdd_settings.xml`, then disable & re-enable the driver in Device Manager.
 
-### Step 2: Enable USB debugging & install the app
+### Step 2: Install ADB + enable USB debugging & install the app
 
-1. On your tablet: **Settings → About → tap Build number 7 times** → **Developer options → enable USB debugging**.
-2. Connect via USB cable and tap **Allow** (check *Always allow from this computer*).
-3. Allow background running / disable battery optimization for **USB Second Screen**.
-4. Install `USBSecondScreen.apk` from the zip on your tablet.
+1. **Install ADB**: download platform-tools from [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) (direct link: `https://dl.google.com/android/repository/platform-tools-latest-windows.zip`), extract, and place the `platform-tools` folder next to `UssControlPanel.exe`.
+2. On your tablet: **Settings → About → tap Build number 7 times** → **Developer options → enable USB debugging**.
+3. Connect via USB cable and tap **Allow** (check *Always allow from this computer*).
+4. Allow background running / disable battery optimization for **USB Second Screen**.
+5. Install `USBSecondScreen.apk` from the zip on your tablet (or let Step 3 auto-install it on first launch).
+
+Then double-click **`UssControlPanel.exe`** (SmartScreen: "More info" → "Run anyway") and confirm all three status lights are green.
 
 ### Step 3: One-click streaming
 
@@ -110,7 +115,7 @@ Intel iGPU (oneVPL, iGPU-only output mode) reaches P50 ~61 ms end-to-end — sam
 | Capability | Status | Notes |
 |---|---|---|
 | Wired extended display (Windows → Android) | ✅ | Landscape locked |
-| Graphical control panel | ✅ | Precheck / one-click VDD install / resolution / encoder |
+| Graphical control panel | ✅ | Precheck / resolution / encoder / one-click streaming |
 | Hardware encode & decode | ✅ | NVENC + oneVPL dual backend, H.265 → H.264 auto fallback |
 | Same-frame cursor composition | ✅ | No ghosting while dragging across screens |
 | Fill mode | ✅ | PC-driven FILL (stretch, GUI default); FIT (letterbox) is a `--fill-mode fit` debug option |
@@ -154,12 +159,25 @@ cd android
 # release: set KEYSTORE_* env vars, then .\gradlew.bat assembleRelease
 ```
 
+### Developer tools (`tools/`)
+
+Debug/measurement scripts and probes (the release zip ships only `start.ps1`/`stop.ps1`):
+
+| Script | Purpose |
+|---|---|
+| `start.ps1` / `stop.ps1` | Command-line start/stop (the GUI covers all of this) |
+| `install-shortcuts.ps1` | Create desktop/start-menu shortcuts |
+| `fps_test_window.ps1` | Animated window on the virtual display (FPS measurement) |
+| `ibeam_test.ps1` | Text cursor (I-beam) rendering test window |
+| `dxgi_probe.cpp` | DXGI capture pipeline probe |
+| `uss_bench.cpp` | Capture/encode benchmark harness |
+
 ---
 
 ## 6. FAQ
 
 - **SmartScreen warning ("Windows protected your PC")**: the exe is not code-signed (personal project). Click **"More info" → "Run anyway"**; verify you downloaded from this repo's official Releases page.
-- **"Virtual display not found"**: click "Install VDD..." in the panel; or check Device Manager → Display adapters that the VDD is enabled.
+- **"Virtual display not found"**: follow Step 1 above to install the VDD; or check Device Manager → Display adapters that the VDD is enabled.
 - **UAC prompt on resolution switch**: expected. VDD 26.12.x on Windows 11 25H2 requires admin rights for mode changes; one prompt per actual switch.
 - **Encoder status light red**: "NVENC unavailable" → update the NVIDIA driver; dual-GPU + iGPU → follow the guidance dialog; **AMD GPUs are not supported**.
 - **Black screen / "This device is not yet compatible" dialog**: the tablet lacks a usable hardware video decoder (both H.265/H.264 unavailable). Use the "Copy diagnostics" button and email **3155662422@qq.com** with the device model.
@@ -178,7 +196,7 @@ Email **3155662422@qq.com** with the panel's log or the tablet-side diagnostics.
 
 | Component | License | Purpose |
 |---|---|---|
-| [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | MIT | External virtual display driver (not bundled; one-click install in panel) |
+| [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | MIT | External virtual display driver (not bundled; manual install per the setup guide) |
 | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT | Bundled NVENC headers (`third_party/nvenc12`) |
 | [oneVPL API headers](https://github.com/oneapi-src/oneVPL) | MIT | Bundled Intel oneVPL headers (`third_party/onevpl`) |
 | Windows SDK | — | D3D11, DXGI, MF, Winsock2 |

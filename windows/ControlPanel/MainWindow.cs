@@ -15,6 +15,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -44,7 +45,6 @@ namespace Uss.ControlPanel
         private readonly Button _btnStart = new Button { Content = "启动投屏", Height = 36, FontSize = 14 };
         private readonly Button _btnStop = new Button { Content = "停止", Height = 36, FontSize = 14, IsEnabled = false };
         private readonly Button _btnRecheck = new Button { Content = "重新检测", Height = 28 };
-        private readonly Button _btnVdd = new Button { Content = "安装虚拟显示器 (VDD)...", Height = 28 };
 
         // ---- 日志 ----
         private readonly TextBox _txtLog = new TextBox
@@ -86,7 +86,6 @@ namespace Uss.ControlPanel
             _btnStart.Click += OnStartClick;
             _btnStop.Click += OnStopClick;
             _btnRecheck.Click += (s, e) => RunPrecheckAsync();
-            _btnVdd.Click += OnInstallVddClick;
         }
 
         // ==================== UI 构建 ====================
@@ -118,8 +117,6 @@ namespace Uss.ControlPanel
             opPanel.Children.Add(_btnStop);
             opPanel.Children.Add(MakeSpacer(16));
             opPanel.Children.Add(_btnRecheck);
-            opPanel.Children.Add(MakeSpacer(8));
-            opPanel.Children.Add(_btnVdd);
             Grid.SetRow(opPanel, 2);
             root.Children.Add(opPanel);
 
@@ -261,6 +258,9 @@ namespace Uss.ControlPanel
             _settings.Encoder = _cboEncoder.SelectedIndex == 1 ? "nvenc"
                 : _cboEncoder.SelectedIndex == 2 ? "qsv" : "auto";
             _settings.Bitrate = _cboBitrate.SelectedItem as string ?? "40m";
+            // 记住当前选中的显示器 (存 DeviceName 部分, 形如 \\.\DISPLAY17)
+            var mon = SelectedSecondary();
+            if (mon != null) _settings.MonitorName = mon.DeviceName;
             _settings.Save();
         }
 
@@ -285,6 +285,9 @@ namespace Uss.ControlPanel
             var prevResolution = _cboResolution.SelectedItem as string;
             var prevEncoderIdx = _cboEncoder.SelectedIndex;
             var prevBitrateIdx = _cboBitrate.SelectedIndex;
+            // 记住上次使用的显示器 (跨会话): 首次从 Settings.MonitorName 恢复,
+            // 之后以当前下拉框选择为准。显示器名随驱动重载会变, 按名称匹配失败则回退第 0 项。
+            var savedMonitor = _cboMonitor.SelectedItem as string ?? _settings.MonitorName;
 
             Task.Run(() =>
             {
@@ -300,7 +303,18 @@ namespace Uss.ControlPanel
                     _cboMonitor.Items.Clear();
                     foreach (var m in secondary)
                         _cboMonitor.Items.Add(m.DeviceName + "  " + m.Mode);
-                    if (secondary.Count > 0) _cboMonitor.SelectedIndex = 0;
+                    // 恢复上次选中的显示器 (名称匹配; 设备名变了则回退第 0 项)
+                    var monIdx = 0;
+                    if (!string.IsNullOrEmpty(savedMonitor))
+                    {
+                        for (int i = 0; i < _cboMonitor.Items.Count; i++)
+                        {
+                            var item = _cboMonitor.Items[i] as string ?? "";
+                            if (item.StartsWith(savedMonitor, StringComparison.Ordinal))
+                            { monIdx = i; break; }
+                        }
+                    }
+                    if (secondary.Count > 0) _cboMonitor.SelectedIndex = monIdx;
                     // 恢复用户选择 (刷新分辨率候选后, 保持 prevResolution;
                     // 该项已不存在 — 如 VDD 分辨率被外部改掉 — 则回退默认选中)
                     _cboEncoder.SelectedIndex = prevEncoderIdx >= 0 ? prevEncoderIdx : 0;
@@ -318,7 +332,7 @@ namespace Uss.ControlPanel
                     }
                     else
                     {
-                        SetStatus(_statusVdd, "未检测到副屏 (可能未安装或被禁用)", false);
+                        SetStatus(_statusVdd, "未检测到副屏 — 请按《安装与配置指南》安装虚拟显示器 (VDD); 若已装, 到设备管理器 → 显示适配器检查是否被禁用", false);
                         Log.Warn("未检测到副屏, 共 {0} 台显示器", monitors.Count);
                     }
                 }));
@@ -328,7 +342,7 @@ namespace Uss.ControlPanel
                 if (adb == null)
                 {
                     Dispatcher.BeginInvoke(new Action(() =>
-                        SetStatus(_statusAdb, "未找到 adb (下载 platform-tools 后放到 uss_app.exe 旁)", false)));
+                        SetStatus(_statusAdb, "未找到 adb — 请按《安装与配置指南》下载 platform-tools 并放到本程序旁; 或重新解压完整发布包", false)));
                 }
                 else
                 {
@@ -349,7 +363,7 @@ namespace Uss.ControlPanel
                         }
                         else
                         {
-                            SetStatus(_statusAdb, "无已授权设备 (插 USB 线 + 平板开 USB 调试)", false);
+                            SetStatus(_statusAdb, "无已授权设备 — 1) 用 USB 线连接平板(数据线) 2) 设置→开发者选项→打开 USB 调试 3) 平板弹窗勾选「始终允许」并点允许", false);
                             Log.Warn("无已授权 adb 设备");
                         }
                     }));
@@ -386,28 +400,29 @@ namespace Uss.ControlPanel
                         Log.Warn("编码器预检未通过: category={0} reason={1}",
                             probe.Category, probe.Reason);
 
-                        // GPU 环境检测 (DESIGN §3 需求 1+3): 双卡 + N 卡驱动异常时
-                        // 给操作级指引 (更新驱动 / 切集显输出), 不让用户面对裸报错。
+                        // 编码器预检未通过: 统一弹一次操作级指引弹窗 (HumanText 已按
+                        // category 给出不同建议), 避免用户只看到状态行第一行的裸报错。
+                        // 双卡 + NVENC 类失败额外叠加 GPU 环境指引 (更新驱动 / 切集显输出)。
+                        var detail = EncoderProbe.HumanText(probe);
                         var gpu = GpuEnvironment.Detect();
+                        var extra = "";
                         if (gpu != null)
                         {
                             Log.Info("GPU 环境: {0}; 适配器: {1}",
                                 gpu.OutputModeText(),
                                 string.Join(" | ", gpu.AdapterNames));
-                            var advice = gpu.NvencFailureAdvice();
-                            // 仅 NVENC 相关失败且确为双卡时弹指引; 其他 category
-                            // (monitor-not-found/exe-missing 等) 有各自的明确文案
                             var nvencRelated = probe.Category == "nvenc-unavailable"
                                 || probe.Category == "auto-unavailable";
-                            if (advice != null && nvencRelated)
+                            if (nvencRelated)
                             {
-                                Dispatcher.BeginInvoke(new Action(() =>
-                                    MessageBox.Show(this, advice + "\n\n探测失败原因:\n"
-                                        + probe.Reason,
-                                        "编码器预检未通过", MessageBoxButton.OK,
-                                        MessageBoxImage.Warning)));
+                                var advice = gpu.NvencFailureAdvice();
+                                if (advice != null) extra = "\n\n" + advice;
                             }
                         }
+                        Dispatcher.BeginInvoke(new Action(() =>
+                            MessageBox.Show(this, detail + extra,
+                                "编码器预检未通过", MessageBoxButton.OK,
+                                MessageBoxImage.Warning)));
                     }
                 }));
                 }
@@ -416,9 +431,11 @@ namespace Uss.ControlPanel
                     Log.Error("环境检测异常: {0}", ex.ToString());
                     Dispatcher.BeginInvoke(new Action(() =>
                     {
-                        SetStatus(_statusVdd, "检测异常 (见日志)", false);
-                        SetStatus(_statusAdb, "检测异常 (见日志)", false);
-                        SetStatus(_statusEncoder, "检测异常 (见日志)", false);
+                        var brief = ex.Message ?? "未知错误";
+                        if (brief.Length > 60) brief = brief.Substring(0, 60) + "…";
+                        SetStatus(_statusVdd, "检测异常: " + brief + " (可点「重新检测」)", false);
+                        SetStatus(_statusAdb, "检测异常: " + brief + " (可点「重新检测」)", false);
+                        SetStatus(_statusEncoder, "检测异常: " + brief + " (可点「重新检测」)", false);
                     }));
                 }
             });
@@ -502,8 +519,10 @@ namespace Uss.ControlPanel
                     var r = MessageBox.Show(this,
                         "分辨率切换失败: " + err + "\n\n是否继续用当前分辨率启动投屏?",
                         "分辨率切换失败", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                    if (r != MessageBoxResult.Yes) Log.Info("用户取消: 不继续启动投屏");
                     return r == MessageBoxResult.Yes;
                 }));
+                if (retry) Log.Info("用户选择: 以当前分辨率继续投屏");
                 return retry;
             }
 
@@ -537,6 +556,40 @@ namespace Uss.ControlPanel
             return candidates[0]; // 不存在也返回, Probe 会给出明确错误
         }
 
+        /// 读取 uss_app 日志尾部, 提取最近若干行 ERROR/WARN 等关键行 (最多 6 行),
+        /// 用于进程秒退弹窗直接展示原因, 避免「详见日志」让用户不知所措。
+        /// 读不到时返回空串 (调用方按无附加信息处理)。
+        private static string ReadLogErrorTail(string logPath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(logPath) || !File.Exists(logPath)) return "";
+                // 日志可能被 uss_app 写入 (但此时已退出), 用共享读打开
+                string all;
+                using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite))
+                using (var sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    all = sr.ReadToEnd();
+                }
+                var lines = all.Split('\n');
+                var picked = new List<string>();
+                for (int i = lines.Length - 1; i >= 0 && picked.Count < 6; i--)
+                {
+                    var t = lines[i].Trim();
+                    if (t.Length == 0) continue;
+                    if (t.IndexOf("ERROR", StringComparison.OrdinalIgnoreCase) >= 0
+                        || t.IndexOf("WARN", StringComparison.OrdinalIgnoreCase) >= 0
+                        || t.IndexOf("fatal", StringComparison.OrdinalIgnoreCase) >= 0
+                        || t.IndexOf("失败", StringComparison.OrdinalIgnoreCase) >= 0)
+                        picked.Add(t);
+                }
+                picked.Reverse();
+                return string.Join(Environment.NewLine, picked);
+            }
+            catch { return ""; }
+        }
+
         // ==================== 启动/停止 ====================
 
         private void OnStartClick(object sender, RoutedEventArgs e)
@@ -546,7 +599,7 @@ namespace Uss.ControlPanel
             if (_monitors == null || !_monitors.Any(m => !m.IsPrimary))
             {
                 MessageBox.Show(this, "未检测到虚拟显示器 (副屏)。\n\n"
-                    + "若尚未安装, 请点「安装虚拟显示器 (VDD)」;\n"
+                    + "若尚未安装, 请按《安装与配置指南》安装虚拟显示器 (VDD);\n"
                     + "若已安装, 在设备管理器中检查显示适配器是否被禁用。",
                     "无法启动", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
@@ -562,6 +615,7 @@ namespace Uss.ControlPanel
             var selResolution = _cboResolution.SelectedItem as string;
 
             _btnStart.IsEnabled = false;
+            _btnStart.Content = "正在启动…";
             _btnStop.IsEnabled = false;
             Log.Info("启动投屏: {0} bitrate={1} encoder={2}", monitor, bitrate, encoder);
 
@@ -582,6 +636,7 @@ namespace Uss.ControlPanel
                                 + "请: 1) 用 USB 线连接平板  2) 平板开启 USB 调试  3) 弹窗点允许",
                                 "无法启动", MessageBoxButton.OK, MessageBoxImage.Warning);
                             _btnStart.IsEnabled = true;
+                            _btnStart.Content = "启动投屏";
                         }));
                         return;
                     }
@@ -638,11 +693,13 @@ namespace Uss.ControlPanel
                         {
                             Log.Error("uss_app 在平板 App 拉起后退出 (exit={0}), 请查看日志",
                                 _launcher.ExitCode);
+                            var tail = ReadLogErrorTail(_launcher.LogPath);
                             Dispatcher.BeginInvoke(new Action(() =>
                                 MessageBox.Show(this,
                                     "PC 端进程已退出 (退出码 " + _launcher.ExitCode + ")。\n"
                                     + "常见原因: 编码器初始化失败 / 虚拟显示器被占用。\n"
-                                    + "详见运行日志。",
+                                    + (string.IsNullOrEmpty(tail) ? "" : "\n日志错误片段:\n" + tail + "\n")
+                                    + "完整日志: " + (_launcher.LogPath ?? "(未知)"),
                                     "启动未完成", MessageBoxButton.OK, MessageBoxImage.Warning)));
                         }
                     }
@@ -658,7 +715,11 @@ namespace Uss.ControlPanel
                                 "隧道建立超时, 投屏未开始。\n\n"
                                 + (_launcher.IsRunning
                                     ? "PC 端仍在运行, 可点「停止」清理后重试。"
-                                    : "PC 端进程已退出, 请查看运行日志排查原因。"),
+                                    : "PC 端进程已退出, 请查看运行日志排查原因。")
+                                + "\n\n排查步骤:\n"
+                                + "1) 在命令行执行 adb reverse --list, 确认含 tcp:27183 与 tcp:27184;\n"
+                                + "2) 确认平板未开启省电杀后台;\n"
+                                + "3) 确认 USB 线支持数据传输。",
                                 "启动未完成", MessageBoxButton.OK, MessageBoxImage.Warning)));
                     }
                 }
@@ -670,6 +731,7 @@ namespace Uss.ControlPanel
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     _btnStart.IsEnabled = true;
+                    _btnStart.Content = "启动投屏";
                     _btnStop.IsEnabled = _launcher.IsRunning;
                     if (taskError != null)
                     {
@@ -697,79 +759,9 @@ namespace Uss.ControlPanel
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     _btnStart.IsEnabled = true;
+                    _btnStart.Content = "启动投屏";
                     _btnStop.IsEnabled = false;
                 }));
-            });
-        }
-
-        // ==================== VDD 安装 ====================
-
-        private void OnInstallVddClick(object sender, RoutedEventArgs e)
-        {
-            var choice = MessageBox.Show(this,
-                "将打开虚拟显示器驱动 (VDD) 官方发布页。\n\n"
-                + "1. 下载最新驱动压缩包\n2. 解压并右键 .inf 选择「安装」\n\n"
-                + "(或点「是」自动下载并安装 — 需要联网, 安装时系统会弹一次管理员确认)",
-                "安装虚拟显示器", MessageBoxButton.YesNoCancel, MessageBoxImage.Information);
-
-            if (choice == MessageBoxResult.Cancel) return;
-            if (choice == MessageBoxResult.No)
-            {
-                VddManager.OpenDownloadPage();
-                return;
-            }
-
-            // 自动下载 + 安装 (后台)
-            _btnVdd.IsEnabled = false;
-            SetStatus(_statusVdd, "下载中...", false);
-            Task.Run(() =>
-            {
-                try
-                {
-                    var zip = VddManager.DownloadLatestZip(pct =>
-                        Dispatcher.BeginInvoke(new Action(() =>
-                            SetStatus(_statusVdd, "下载中 " + pct + "%", false))));
-                    Log.Info("VDD 下载完成: {0}", zip);
-                    Dispatcher.BeginInvoke(new Action(() => SetStatus(_statusVdd, "安装中 (请在弹窗确认)...", false)));
-
-                    string err;
-                    if (VddManager.InstallFromZip(zip, out err))
-                    {
-                        Log.Info("VDD 安装完成, 重新检测...");
-                        Dispatcher.BeginInvoke(new Action(RunPrecheckAsync));
-                    }
-                    else
-                    {
-                        Log.Error("VDD 安装失败: {0}", err);
-                        Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            SetStatus(_statusVdd, "安装失败 (详见日志)", false);
-                            MessageBox.Show(this,
-                                "自动安装失败: " + err + "\n\n"
-                                + "可手动安装: 打开官方下载页, 下载后右键 .inf 选择「安装」。\n"
-                                + "现在为您打开下载页。",
-                                "安装失败", MessageBoxButton.OK, MessageBoxImage.Warning);
-                            VddManager.OpenDownloadPage();
-                        }));
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("VDD 下载失败: {0}", ex.Message);
-                    Dispatcher.BeginInvoke(new Action(() =>
-                    {
-                        SetStatus(_statusVdd, "下载失败 (无网络?)", false);
-                        MessageBox.Show(this,
-                            "下载失败: " + ex.Message + "\n\n"
-                            + "将打开官方下载页, 请手动下载安装。",
-                            "下载失败", MessageBoxButton.OK, MessageBoxImage.Warning);
-                        VddManager.OpenDownloadPage();
-                    }));
-                }
-                finally
-                {
-                    Dispatcher.BeginInvoke(new Action(() => _btnVdd.IsEnabled = true));
-                }
             });
         }
     }

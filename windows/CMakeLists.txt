@@ -138,7 +138,7 @@ endif()
 # 子模块与可执行程序
 #   transport/ - 双传输层 (uss_transport 静态库):
 #                  ADB 隧道 (adb_bridge + tcp_transport) —— 当前主力
-#                  AOA/WinUSB (aoa_host + usb_transport) —— 参考实现, 保留编译
+#                  AOA/WinUSB (aoa_host + usb_transport) —— 参考实现, 默认不编译 (USS_BUILD_AOA=ON 开启)
 #   input/     - 输入注入 (uss_input 静态库)
 #   app/       - 会话编排 + main (uss_app 可执行程序)
 #

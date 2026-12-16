@@ -230,16 +230,25 @@ namespace Uss.ControlPanel.Core
                 {
                     p.WaitForExit(60000);  // 留出用户点 UAC 的时间
                     if (p.HasExited && p.ExitCode == 0) return true;
-                    error = p.HasExited
-                        ? "切换子进程退出码 " + p.ExitCode + " (可能取消了 UAC 确认, 或模式未注册)"
-                        : "切换子进程超时 (60s)";
+                    if (!p.HasExited)
+                    {
+                        error = "切换子进程超时 (60s): 请确认 UAC 弹窗是否未点确认, 或系统繁忙";
+                    }
+                    else if (p.ExitCode == 3)
+                    {
+                        error = "所选分辨率 " + width + "x" + height + " 在该虚拟屏未注册 (需先在 vdd_settings.xml 添加并重载驱动)";
+                    }
+                    else
+                    {
+                        error = "切换子进程退出码 " + p.ExitCode + " (可能取消了 UAC 确认, 或切换失败)";
+                    }
                 }
             }
             catch (System.ComponentModel.Win32Exception wex)
             {
                 // 1223 = ERROR_CANCELLED: 用户在 UAC 弹窗点了"否"
                 error = (wex.NativeErrorCode == 1223)
-                    ? "已取消 (未授予管理员权限, 无法切换分辨率)"
+                    ? "已取消 (未授予管理员权限, 无法切换分辨率; 取消后可继续用当前分辨率投屏)"
                     : "切换进程启动失败: " + wex.Message;
             }
             catch (Exception ex)
