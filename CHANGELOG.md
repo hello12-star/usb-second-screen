@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.5.0] - 2026-12-16
+
+### Changed
+- **VDD / ADB one-click install buttons removed from the control panel**: they proved unreliable in restricted environments (writable-path/permission issues). The panel now only detects environment state; installing VDD (driver .inf) and ADB (platform-tools) is manual, documented in the new bundled **`安装与配置指南.txt`** and pointer messages in the UI.
+- **Control panel error messages made actionable**: every precheck/startup failure path (no VDD / VDD disabled / adb missing / unauthorized device / tunnel timeout / precheck exception / uSS app early exit) now tells the user what to do instead of "see log". Encoder precheck failures always show the guidance dialog (previously only dual-GPU + NVENC-class failures did); an early uss_app exit attaches the ERROR/WARN tail of its log.
+- **Resolution-switch errors distinguished**: UAC cancelled vs. mode not registered (exit code 3) vs. switch failed; cancelling now says the current resolution can still be used.
+- **Control panel remembers the last selected monitor** across sessions (`Settings.MonitorName`); the Start button shows a "正在启动…" state while starting.
+- **Tablet reconnect status**: while AdbConnection auto-reconnects after an unexpected disconnect the tablet shows "连接已断开，正在自动重连…"; after retries are exhausted it shows "自动重连失败，请点「启动副屏」重新连接".
+
+### Added
+- **`docs/安装与配置指南.txt`** (human setup guide: VDD, ADB, tablet USB debugging/authorization, tablet app, FAQ) — also shipped in the release zip.
+- **`docs/AGENT-SETUP.md`** (agent-oriented environment checklist: what to check, pass criteria, remediation per failure, known limitations).
+- **Desktop shortcut script** `tools/install-shortcuts.ps1` now prefers the GUI (`UssControlPanel.exe`), falls back to `start.ps1`, and is included in the release zip.
+- **`build.ps1` auto re-embeds `UssModeLib` as base64** into the shipped `UssModeSet.ps1` (single source `tools/UssModeLib.cs`; previously hand-pasted and could drift).
+
+### Removed / Archived
+- **AOA dead code out of default builds**: Windows `USS_BUILD_AOA` option (default OFF) excludes `aoa_host` / `usb_transport` and their WinUSB link libs; Android `AoaConnection.kt` moved to `android/legacy/` (not compiled; with a README on how to re-enable).
+
+### Notes
+- Efficiency measured, no code change needed: 2800×2000@60 sampling 54–58 fps, end-to-end P50 33–49 ms / P95 52–74 ms, 0 dropped frames, queue 0–1, zero ERROR/WARN; precheck ~1 s (encoder deep probe ~0.6 s), startup ~3.5 s.
+- Large-file split (`session.cpp`, `ScreenService.kt`) evaluated and deferred (no functional need; concurrency-sensitive code). Section index comments added.
+
 ## [v0.4.0] - 2026-12-13
 
 ### Added

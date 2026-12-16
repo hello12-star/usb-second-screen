@@ -217,3 +217,24 @@ B1 → B2 → B3 → B4 → B5 → B6（Release v0.2.0）
 - `KEYSTORE_PASS` / `KEYSTORE_KEYPASS` / `KEYSTORE_ALIAS`
 
 **遗留（不阻塞发布）**: VDD 一键安装按钮未实测（用户已装驱动）；UssModeLib.cs 与内嵌 base64 库无自动同步机制；错误分类三套体系待收敛；平板诊断信息不含 PC 端日志。
+
+---
+
+## 7. Phase E — v0.5 可用性 / 整合 / 效率（2026-12-16）
+
+> 目标: 普通用户可使用性 + 代码整合 + 运行效率测量。三个 commit 组已合入 main 并推送（`c9c48c3`）。
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| E1 安装引导文档 | ✅ 已完成 | `docs/安装与配置指南.txt`（人读，随发布包）+ `docs/AGENT-SETUP.md`（Agent 读环境检查清单） |
+| E2 控制面板错误文案操作级化 | ✅ 已完成 | 预检/启动失败分支全部改为「该做什么」；编码器预检失败统一弹指引；uss_app 秒退附日志 ERROR 尾 |
+| E3 取消 VDD/ADB 一键安装按钮 | ✅ 已完成 | 实测受限环境下权限/路径问题反复失败，改为手动安装 + 引导文档（决策变更，README 双语同步） |
+| E4 GUI 易用性 | ✅ 已完成 | 记忆上次显示器（`Settings.MonitorName`）、启动中「正在启动…」状态、UAC 取消/模式未注册文案区分 |
+| E5 平板端重连文案 | ✅ 已完成 | 意外断线显示「正在自动重连…」，重试用尽显示「请点启动副屏」 |
+| E6 打包分发 | ✅ 已完成 | install-shortcuts.ps1 GUI 优先 + 入发布包 + README 提示；发布包加指南 txt |
+| E7 代码整合 | ✅ 已完成 | AOA 死代码移出默认编译（Windows `USS_BUILD_AOA=OFF`；Android `AoaConnection.kt` → `android/legacy/`）；`build.ps1` 自动重嵌 UssModeLib base64 |
+| E8 运行效率 | ✅ 测量完成（无改动） | 2800×2000@60: 54–58 fps, P50 33–49ms / P95 52–74ms, 丢帧 0, 队列 0–1, 零 ERROR/WARN；预检 ~1s、启动链 ~3.5s。无瓶颈，不动刀 |
+| E9 大文件拆分评估 | ✅ 评估结论: 不拆 | `session.cpp` / `ScreenService.kt` 稳定且并发敏感，纯拆分风险收益不对称；改为头部加分段索引注释 |
+| E10 真机复测 | ✅ 已完成 | UI Automation：无 VDD/ADB 按钮、三盏灯、启动中状态、记忆分辨率、启动推流链路正常 |
+
+**未做（评估后延后）**：错误分类三套体系收敛（跨端改动、无明确缺陷）；mime↔VideoCodec 映射收敛（重复点少）。
