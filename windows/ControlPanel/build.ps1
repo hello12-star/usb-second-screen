@@ -70,6 +70,22 @@ if ($LASTEXITCODE -ne 0) { Write-Host "[ERROR] lib build failed" -ForegroundColo
 $psSrc = Join-Path $OutDir 'UssModeSet.ps1'
 if (Test-Path (Join-Path $PSScriptRoot 'UssModeSet.ps1')) {
     Copy-Item (Join-Path $PSScriptRoot 'UssModeSet.ps1') $psSrc -Force
+    # Auto re-embed the freshly built UssModeLib.dll as base64 into the shipped
+    # UssModeSet.ps1 (single source of truth = tools/UssModeLib.cs; previously
+    # the base64 was hand-pasted and could drift from the source silently).
+    # Only the output copy is rewritten; the repo source keeps its own blob.
+    $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($libOut))
+    $psText = [IO.File]::ReadAllText($psSrc)
+    $re = [regex]'(?s)(\$LibB64\s*=\s*@")(.*?)("@)'
+    $m = $re.Match($psText)
+    if ($m.Success) {
+        $b64 = $b64 -replace '(.{100})', "`$1`r`n"
+        $psText = $psText.Replace($m.Value, $m.Groups[1].Value + "`r`n" + $b64 + "`r`n" + $m.Groups[3].Value)
+        [IO.File]::WriteAllText($psSrc, $psText)
+        Write-Host "  UssModeSet.ps1: embedded UssModeLib base64 ($($b64.Length) chars)"
+    } else {
+        Write-Host "[WARN] <LIBB64> block not found in UssModeSet.ps1; base64 not re-embedded" -ForegroundColor Yellow
+    }
 }
 # strip MOTW on shipped binaries (Zone.Identifier blocks assembly load in restricted dirs)
 Unblock-File $libOut -ErrorAction SilentlyContinue
