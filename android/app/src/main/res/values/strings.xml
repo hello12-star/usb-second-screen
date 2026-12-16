@@ -14,6 +14,10 @@
     <string name="status_streaming">正在投屏</string>
     <string name="status_paused">已暂停投屏</string>
     <string name="status_disconnected">连接已断开</string>
+    <!-- 断线后自动重连 (AdbConnection 重试 10 次 × 1s) 期间的提示 -->
+    <string name="status_reconnecting">连接已断开，正在自动重连…</string>
+    <!-- 自动重连次数用尽, 需要用户手动点「启动副屏」 -->
+    <string name="status_reconnect_failed">自动重连失败，请点「启动副屏」重新连接</string>
     <!-- ADB 隧道连接失败提示: PC 端未启动 / 未执行 adb reverse / USB 未连接 -->
     <string name="status_connect_failed">连接失败：请确认电脑端已启动且 USB 已连接</string>
 

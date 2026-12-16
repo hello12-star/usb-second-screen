@@ -449,7 +449,24 @@ class ScreenService : Service() {
                 codecFallbackFatal = false
             }
             releaseWakeLock()
-            postState(State.DISCONNECTED, getString(R.string.status_disconnected))
+            // 区分主动断开 (userClosed) 与意外断线: 意外断线 AdbConnection 会自动
+            // 重连 (10 次 × 1s), 文案应告诉用户正在重连而不是冷冰冰的"已断开"。
+            val userClosed = reason == "主动关闭"
+            postState(
+                State.DISCONNECTED,
+                getString(if (userClosed) R.string.status_disconnected
+                else R.string.status_reconnecting)
+            )
+            if (!userClosed) {
+                // 重试用尽后若仍未连上, 把文案改成"请手动点启动副屏"
+                // (重连成功会在 onConnected 里取消这个定时)
+                mainHandler.postDelayed({
+                    if (!adb.isConnected() && state == State.DISCONNECTED) {
+                        postState(State.DISCONNECTED,
+                            getString(R.string.status_reconnect_failed))
+                    }
+                }, AdbConnection.MAX_RECONNECT_ATTEMPTS * AdbConnection.RECONNECT_DELAY_MS + 1500L)
+            }
         }
 
         override fun onVideoFrame(pts: Long, flags: Int, data: ByteArray) {
