@@ -115,7 +115,7 @@ jobs:
         # APK 用 find 容错: upload-artifact@v4 多 path 下载按公共祖先展开,
         # app-release.apk 可能落在 package/release/ 而非 package/ 顶层。
         run: |
-          cp tools/start.ps1 tools/stop.ps1 README.md README.zh-CN.md LICENSE NOTICE package/
+          cp tools/start.ps1 tools/stop.ps1 tools/install-shortcuts.ps1 README.md README.zh-CN.md LICENSE NOTICE package/
           cp "docs/安装与配置指南.txt" package/
           APK=$(find package -name "app-release.apk" -o -name "app-debug.apk" | head -1)
           test -n "$APK" || { echo "ERROR: no APK in artifact"; exit 1; }

@@ -65,6 +65,8 @@
 
 投屏中点击屏幕右上角「设置」按钮：查看流信息、开关实时帧率角标、应急「请求刷新画面」、断开连接。
 
+> 可选：想从桌面一键启动，可在解压目录运行 `powershell -ExecutionPolicy Bypass -File .\install-shortcuts.ps1` 创建桌面快捷方式。
+
 ---
 
 ## 三、命令行入口（调试用）

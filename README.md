@@ -65,6 +65,8 @@ In the control panel:
 
 Tap the "Settings" button on the tablet screen: stream info, FPS badge toggle, emergency keyframe refresh, disconnect.
 
+> Optional: to launch from the desktop, run `powershell -ExecutionPolicy Bypass -File .\install-shortcuts.ps1` in the extracted folder to create desktop shortcuts.
+
 ---
 
 ## 3. Command-line entry (debugging)
