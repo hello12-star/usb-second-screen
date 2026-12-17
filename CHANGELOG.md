@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.5.1] - 2026-12-17
+
+### Added
+- **`tools/unblock-files.ps1`**: removes the Mark of the Web (Zone.Identifier) from the shipped files, which clears the SmartScreen prompt triggered by extracting a downloaded zip. Shipped in the release zip; documented in README (both languages) and `安装与配置指南.txt` (section D).
+- **`SHA256SUMS.txt`** release asset alongside the zip, for download integrity verification.
+
+### Changed
+- README FAQ / setup guide: SmartScreen guidance now suggests running `unblock-files.ps1` first, before falling back to "More info → Run anyway", and shows how to verify the SHA-256.
+- Release zip now also includes `unblock-files.ps1`.
+
 ## [v0.5.0] - 2026-12-16
 
 ### Changed
