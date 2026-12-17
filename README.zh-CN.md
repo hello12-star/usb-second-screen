@@ -50,7 +50,7 @@
 4. **关闭后台限制**：设置 → 电池 / 应用管理 → USB Second Screen → 允许后台运行 / 自启动。
 5. **安装 APK**：把压缩包里的 `USBSecondScreen.apk` 传到平板安装（或首次投屏时按第 3 步自动安装）。
 
-装好后双击 **`UssControlPanel.exe`**（首次运行 SmartScreen 提示 →「更多信息」→「仍要运行」），确认三个状态灯全绿。
+装好后双击 **`UssControlPanel.exe`**（首次运行若弹 SmartScreen：先运行解压目录里的 `unblock-files.ps1`；仍弹就点「更多信息」→「仍要运行」），确认三个状态灯全绿。
 
 ### 第 3 步：一键投屏
 
@@ -169,6 +169,7 @@ cd android
 |---|---|
 | `start.ps1` / `stop.ps1` | 命令行一键启动 / 停止（GUI 已覆盖全部功能） |
 | `install-shortcuts.ps1` | 创建桌面/开始菜单快捷方式 |
+| `unblock-files.ps1` | 去除下载标记（SmartScreen 提示时用） |
 | `fps_test_window.ps1` | 在虚拟屏上开一个动态重绘窗口（测帧率用） |
 | `ibeam_test.ps1` | 文本光标 (I-beam) 渲染验证窗口 |
 | `dxgi_probe.cpp` | DXGI 采集链路探针 |
@@ -179,7 +180,9 @@ cd android
 ## 六、常见问题 (FAQ)
 
 - **双击 `UssControlPanel.exe` 弹「Windows 已保护你的电脑」(SmartScreen)**：
-  程序未做代码签名（个人项目）。点 **「更多信息」→「仍要运行」** 即可；校验来源请认准本仓库官方 Releases 页。
+  程序未做代码签名（个人项目）。
+  - 先试：解压目录里右键 `unblock-files.ps1` → **使用 PowerShell 运行**（或命令行 `powershell -ExecutionPolicy Bypass -File .\unblock-files.ps1`）——它去掉「来自下载」标记，可消除从 zip 解压带标记触发的提示；
+  - 仍弹出：点 **「更多信息」→「仍要运行」**；校验来源请认准本仓库官方 Releases 页，并可用 Release 附带的 **`SHA256SUMS.txt`** 校验下载的 zip（PowerShell：`Get-FileHash .\usb-second-screen-vX.Y.Z.zip -Algorithm SHA256`）。
 - **提示「未找到虚拟显示器 (副屏)」**：
   按《安装与配置指南》第 1 步安装 VDD；或设备管理器 → 显示适配器检查 VDD 是否被禁用。
 - **分辨率切换弹 UAC**：正常行为。VDD 26.12.x + Win11 25H2 下模式切换需要管理员权限，每次实际切换分辨率弹一次；同分辨率不弹。

@@ -115,7 +115,7 @@ jobs:
         # APK 用 find 容错: upload-artifact@v4 多 path 下载按公共祖先展开,
         # app-release.apk 可能落在 package/release/ 而非 package/ 顶层。
         run: |
-          cp tools/start.ps1 tools/stop.ps1 tools/install-shortcuts.ps1 README.md README.zh-CN.md LICENSE NOTICE package/
+          cp tools/start.ps1 tools/stop.ps1 tools/install-shortcuts.ps1 tools/unblock-files.ps1 README.md README.zh-CN.md LICENSE NOTICE package/
           cp "docs/安装与配置指南.txt" package/
           APK=$(find package -name "app-release.apk" -o -name "app-debug.apk" | head -1)
           test -n "$APK" || { echo "ERROR: no APK in artifact"; exit 1; }
@@ -128,8 +128,14 @@ jobs:
           find package -mindepth 1 -type d -empty -delete
           ls -la package/
           cd package && zip -r "../usb-second-screen-${GITHUB_REF_NAME}.zip" .
+          # B: 生成 SHA-256 校验文件 (与 zip 同层), 供用户核验下载完整性
+          cd ..
+          sha256sum "usb-second-screen-${GITHUB_REF_NAME}.zip" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: usb-second-screen-*.zip
+          files: |
+            usb-second-screen-*.zip
+            SHA256SUMS.txt
           generate_release_notes: true

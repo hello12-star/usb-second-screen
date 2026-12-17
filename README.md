@@ -50,7 +50,7 @@ Turn an Android tablet into a wired extended monitor for Windows over a single U
 4. Allow background running / disable battery optimization for **USB Second Screen**.
 5. Install `USBSecondScreen.apk` from the zip on your tablet (or let Step 3 auto-install it on first launch).
 
-Then double-click **`UssControlPanel.exe`** (SmartScreen: "More info" → "Run anyway") and confirm all three status lights are green.
+Then double-click **`UssControlPanel.exe`** (if SmartScreen appears: first run `unblock-files.ps1` in the extracted folder; if it still appears click "More info" → "Run anyway") and confirm all three status lights are green.
 
 ### Step 3: One-click streaming
 
@@ -169,6 +169,7 @@ Debug/measurement scripts and probes (the release zip ships only `start.ps1`/`st
 |---|---|
 | `start.ps1` / `stop.ps1` | Command-line start/stop (the GUI covers all of this) |
 | `install-shortcuts.ps1` | Create desktop/start-menu shortcuts |
+| `unblock-files.ps1` | Remove the download mark (for the SmartScreen prompt) |
 | `fps_test_window.ps1` | Animated window on the virtual display (FPS measurement) |
 | `ibeam_test.ps1` | Text cursor (I-beam) rendering test window |
 | `dxgi_probe.cpp` | DXGI capture pipeline probe |
@@ -178,7 +179,9 @@ Debug/measurement scripts and probes (the release zip ships only `start.ps1`/`st
 
 ## 6. FAQ
 
-- **SmartScreen warning ("Windows protected your PC")**: the exe is not code-signed (personal project). Click **"More info" → "Run anyway"**; verify you downloaded from this repo's official Releases page.
+- **SmartScreen warning ("Windows protected your PC")**: the exe is not code-signed (personal project).
+  - First try: in the extracted folder right-click `unblock-files.ps1` → **Run with PowerShell** (or `powershell -ExecutionPolicy Bypass -File .\unblock-files.ps1`) — it removes the "downloaded from the internet" mark, which removes the prompt triggered by the zip download mark;
+  - If it still appears: click **"More info" → "Run anyway"**; verify you downloaded from this repo's official Releases page, and compare against the bundled **`SHA256SUMS.txt`** (PowerShell: `Get-FileHash .\usb-second-screen-vX.Y.Z.zip -Algorithm SHA256`).
 - **"Virtual display not found"**: follow Step 1 above to install the VDD; or check Device Manager → Display adapters that the VDD is enabled.
 - **UAC prompt on resolution switch**: expected. VDD 26.12.x on Windows 11 25H2 requires admin rights for mode changes; one prompt per actual switch.
 - **Encoder status light red**: "NVENC unavailable" → update the NVIDIA driver; dual-GPU + iGPU → follow the guidance dialog; **AMD GPUs are not supported**.
