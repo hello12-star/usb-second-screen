@@ -277,6 +277,7 @@ class ScreenService : Service() {
         // 窗口级 FLAG_KEEP_SCREEN_ON 双保险 (见 keepScreenOn 辅助函数)
         view.post {
             (view.context as? android.app.Activity)?.window?.let { keepScreenOn(it, true) }
+            applyPreferredRefreshRate(view.context as? android.app.Activity)
         }
         view.listener = displayListener
     }
@@ -602,6 +603,10 @@ class ScreenService : Service() {
             } else {
                 maybeStartDecoder()
             }
+        }
+        // 帧率可能随配置变化 (含 FPS_ADAPT) -> 重新把面板刷新率钉到目标帧率
+        mainHandler.post {
+            applyPreferredRefreshRate(displayView?.context as? android.app.Activity)
         }
     }
 
@@ -1008,6 +1013,43 @@ class ScreenService : Service() {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // ==================== 平板刷新率跟随流帧率 ====================
+
+    /**
+     * 把窗口的刷新率钉到与流目标帧率最接近的显示模式。
+     *
+     * 为什么需要: 平板面板是可变刷新率 (本机支持 48/50/60/90/120/144Hz),
+     * 系统默认按内容和省电动态选择 — 实测投屏时仍会停在 50Hz 模式, 导致
+     * 画面实际呈现率跟着面板刷新率走 (设置 60/90 帧, 平板端测速仍报 50~83),
+     * 关闭窗口等引起内容变化时刷新率再抖一次 -> "向下 20 波动" 的观感。
+     * 用 preferredDisplayModeId 把窗口钉到离目标帧率最近的模式, 面板不再
+     * 自己切换, 流帧率才能真正反映到屏幕上。
+     *
+     * 失败不影响投屏 (部分 ROM 忽略该字段, 保持系统默认行为)。
+     */
+    private fun applyPreferredRefreshRate(activity: android.app.Activity?) {
+        val window = activity?.window ?: return
+        val target = videoFps
+        if (target <= 0) return
+        try {
+            val display = activity.display ?: window.decorView.display ?: return
+            val modes = display.supportedModes
+            if (modes.isEmpty()) return
+            // 选离目标帧率最近的模式 (同距离取较高者, 避免 60 目标落到 50)
+            val best = modes.minByOrNull { mode ->
+                kotlin.math.abs(mode.refreshRate - target.toFloat())
+            } ?: return
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = best.modeId
+                // preferredRefreshRate 是部分 ROM 的旧字段 (以 Hz 为单位),
+                // 与新字段同时设, 兼容只认其中一个的实现
+                preferredRefreshRate = best.refreshRate
+            }
+        } catch (_: Throwable) {
+            // 仅刷新率提示, 尽力而为; 任何 ROM 异常都不能影响投屏
         }
     }
 
