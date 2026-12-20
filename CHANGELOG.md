@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **60 fps frame-rate floor**: the PC-side rate limiter (a wall-clock "time slot" bucketing check that dropped any frame landing in an already-used 16.6 ms bucket) was replaced with an absolute-deadline pacer (`nextEmitUs_`). The bucket check dropped a whole slot whenever a frame arrived a few microseconds early, and the pattern drifted every 3–4 frames, capping real output at 40–50 fps even though encoding could sustain 100+ fps. Frames are now never dropped; they wait for the next deadline and the schedule advances by a fixed `1e6/targetFps`.
+- **Static-frame false positives on video (MPO/overlay)**: `LastPresentTime` can stay frozen while a hardware-overlay video (e.g. a Bilibili player) is actually animating; the old `isStatic` check then skipped encoding and dropped the rate to 40–50 fps (turning on danmaku made DWM composite into the desktop image, unfreezing it, which is why danmaku appeared to "restore" 60 fps). Static detection now confirms with an 8×8 grid content signature on the copy texture before skipping; a changed signature forces the frame to be encoded. Only candidate-static frames pay the readback cost.
+- Stats line now reports a "节拍等待" (pacer wait) term so the wait vs. encode split is visible in the log.
+- **Tablet refresh rate now follows the stream target** (`ScreenService.applyPreferredRefreshRate`): the app pins the window's `preferredDisplayModeId` / `preferredRefreshRate` to the display mode closest to `videoFps` (set on display attach and on every `CONFIG_VIDEO` / `FPS_ADAPT`). The tablet panel is variable-refresh (48/50/60/90/120/144 Hz) and otherwise sat at its own dynamic rate, which is why a tablet-side fps test read ~83 fps regardless of setting 60 or 90. Best-effort: some ROMs (e.g. OPPO) still report their own active mode, though SurfaceFlinger presents the surface at the requested rate.
+
+### Notes
+- **The fps figure on a test page running on the virtual display is the *source* present rate, not the stream rate.** The VDD is a software presenter: it emits one frame per DWM present and does not throttle to its declared Hz (a 60 Hz-declared mode can present 100+ fps). The PC pacer caps the *stream* (`--fps 60` -> 60.0 fps), but cannot lower the source's own rate.
+- **90 fps ceiling is the PC single-threaded capture+encode loop, not the tablet**: effective rate ≈ 1/(source frame interval + encode time). With encode 10ms + source 10ms the ceiling is ~50–65 fps; with encode 4–5ms, 90 fps is reachable (measured 87–90 fps after the pacer fix, tablet SurfaceView 83–87). At 2800×2000 H.265 the tablet *also* saturates at 90 fps: peer queue 6–8/8 overflow, ~20 dropped frames per 5 s, decode P50 ≈ 98 ms (mostly queue wait). A true 90 fps needs the capture and encode split into pipeline threads (not yet done) and a tablet that can drain 90 fps at this resolution.
+- **"Drops ~20 fps when closing a window / switching"** is content-driven: when the desktop goes static the source stops presenting, so the stream legitimately falls to 0 (static frames are skipped).
+
+### Verification
+- Live 2560×1600 @ 60 fps H.265/NVENC on the virtual display: PC 状态 60.0 fps, `上层限速丢帧 0`, encode ~10.5 ms + pacer wait ~3.9 ms; tablet SurfaceView BufferQueue `fps=59.7–60.6`, peer queue 0, peer dropped frames 0. Static desktop correctly drops to 0 fps (nothing presenting).
+- After the pacer reset-threshold fix (`now > nextEmit + 2*interval` instead of `+1*interval`): `--fps 90` went from 48–62 fps (repeated per-frame resets) to 87–90 fps stable when encode ≤ 5 ms.
+
 ## [v0.5.1] - 2026-12-17
 
 ### Added
