@@ -184,6 +184,10 @@ private:
     void RenderCursorOnCopy(uint32_t width, uint32_t height, int32_t x, int32_t y);
     void ReleaseCursorPipeline();
 
+    // 内容签名 (静态检测兜底): 在 texture 上按 8x8 网格采样计算哈希。
+    // 返回 false 表示本次无法采样 (此时调用方保持原静态判定, 不阻塞)。
+    bool ComputeContentSignature(ID3D11Texture2D* texture, uint64_t& outSig);
+
     ComPtr<ID3D11RenderTargetView> m_copyRTV;      // m_copyTexture 的渲染目标
     ComPtr<ID3D11VertexShader> m_cursorVS;
     ComPtr<ID3D11PixelShader> m_cursorPS;
@@ -227,6 +231,16 @@ private:
     // 静态画面检测: 最近一次观察到的 LastPresentTime (100ns 单位)
     bool m_hasPresentTime = false;
     LONGLONG m_lastPresentQpc = 0;
+
+    // 内容校验 (静态检测的兜底): LastPresentTime 对硬件叠加层 (MPO) 视频并不可靠,
+    // 播放器把视频画在 overlay 平面时桌面图像不变, LastPresentTime 冻结, 但视频
+    // 其实在动。此时若直接判静态会跳过编码 -> 帧率掉到 40~50, 打开弹幕后 DWM
+    // 把弹幕合成进桌面图像, LastPresentTime 恢复前进, 帧率回到 60 (用户实测症状)。
+    // 做法: isStatic 成立后, 再对拷贝纹理做一次小网格采样比对 (8x8 网格), 有变化
+    // 就判为非静态。只有 "LastPresentTime 不变" 的候选帧才付这个开销。
+    bool m_hasContentSig = false;
+    uint64_t m_contentSig = 0;      // 上一帧的内容签名 (采样点哈希)
+    ID3D11Texture2D* m_stagingTex = nullptr;  // 内容比对用的 CPU 可读暂存纹理
 
     // 帧率控制
     int64_t m_frameIntervalUs = 0;  // 目标帧间隔 (微秒)

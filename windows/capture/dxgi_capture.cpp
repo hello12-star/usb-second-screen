@@ -601,6 +601,78 @@ void DxgiCapture::ReleaseCursorPipeline()
     m_cursorHotY = 0;
 }
 
+// 内容签名: 把 texture 复制到 CPU 可读的 staging 纹理, 按 8x8 网格采样后哈希。
+// 开销: 全屏 CopyResource 到 staging (2560x1440 约 15MB, ~1-2ms) + 64 次读,
+// 且只在 "LastPresentTime 未变" 的候选静态帧上才调用 (运动帧完全不走这里)。
+// 这正是修复 MPO/overlay 视频被误判静态的关键: LastPresentTime 冻结但画面在动。
+bool DxgiCapture::ComputeContentSignature(ID3D11Texture2D* texture, uint64_t& outSig)
+{
+    outSig = 0;
+    if (texture == nullptr || m_context == nullptr) {
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    texture->GetDesc(&srcDesc);
+
+    // 惰性创建/重建 staging 纹理 (只读, 尺寸变化时重建)
+    if (m_stagingTex == nullptr) {
+        D3D11_TEXTURE2D_DESC td = srcDesc;
+        td.Usage = D3D11_USAGE_STAGING;
+        td.BindFlags = 0;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        td.MiscFlags = 0;
+        if (FAILED(m_device->CreateTexture2D(&td, nullptr, &m_stagingTex))) {
+            m_stagingTex = nullptr;
+            return false;
+        }
+    } else {
+        D3D11_TEXTURE2D_DESC curDesc{};
+        m_stagingTex->GetDesc(&curDesc);
+        if (curDesc.Width != srcDesc.Width || curDesc.Height != srcDesc.Height ||
+            curDesc.Format != srcDesc.Format) {
+            m_stagingTex->Release();
+            m_stagingTex = nullptr;
+            D3D11_TEXTURE2D_DESC td = srcDesc;
+            td.Usage = D3D11_USAGE_STAGING;
+            td.BindFlags = 0;
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            td.MiscFlags = 0;
+            if (FAILED(m_device->CreateTexture2D(&td, nullptr, &m_stagingTex))) {
+                m_stagingTex = nullptr;
+                return false;
+            }
+        }
+    }
+
+    m_context->CopyResource(m_stagingTex, texture);
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(m_context->Map(m_stagingTex, 0, D3D11_MAP_READ, 0, &mapped))) {
+        return false;
+    }
+
+    // 8x8 网格采样: 避开边缘 (避免窗口边框/滚动条噪声), 每个采样点取 BGRA 的低位混合
+    uint64_t hash = 1469598103934665603ULL;  // FNV offset basis
+    const uint32_t gw = 8;
+    const uint32_t gh = 8;
+    for (uint32_t gy = 0; gy < gh; ++gy) {
+        const uint32_t y = srcDesc.Height * (2 * gy + 1) / (2 * gh);
+        const uint8_t* row =
+            static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
+        for (uint32_t gx = 0; gx < gw; ++gx) {
+            const uint32_t x = srcDesc.Width * (2 * gx + 1) / (2 * gw);
+            const uint32_t px = *reinterpret_cast<const uint32_t*>(row + static_cast<size_t>(x) * 4);
+            hash ^= px;
+            hash *= 1099511628211ULL;  // FNV prime
+        }
+    }
+    m_context->Unmap(m_stagingTex, 0);
+
+    outSig = hash;
+    return true;
+}
+
 DxgiCapture::DxgiCapture() = default;
 
 DxgiCapture::~DxgiCapture()
@@ -974,7 +1046,8 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
 
         // 静态画面检测: LastPresentTime 未变化 => 桌面内容自上次以来无更新
         // 注意: 指针移动也算"需要更新", 否则静止桌面上鼠标会卡住不动
-        const bool isStatic =
+        // (下方的内容校验可能把静态改判为非静态, 故不是 const)
+        bool isStatic =
             m_config.detectStatic && m_hasPresentTime &&
             (frameInfo.LastPresentTime.QuadPart == m_lastPresentQpc) && !cursorMoved;
 
@@ -1017,7 +1090,7 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
         // 记录本帧已发出 (供下一轮限速判定使用)
         m_lastSentWallUs = nowWallUs;
 
-        // ---- 立即拷贝到自有纹理并释放 DXGI 帧 ----
+        // 采集到帧就记录呈现时刻 (含随后被丢弃的帧)
         //
         // 【为什么必须这样做】
         // DXGI Desktop Duplication 在持有帧期间 (AcquireNextFrame 到 ReleaseFrame)
@@ -1100,6 +1173,22 @@ CaptureStatus DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& out)
             }
             deliverTexture = m_copyTexture.Get();
 
+            // ---- 内容校验兜底 (MPO/overlay 视频) ----
+            // LastPresentTime 判为"静态"时, 先把拷贝纹理回读采样算一个签名;
+            // 与上一帧签名不同说明画面其实在动 (视频播放), 撤销静态判定。
+            // 只在候选静态帧上做, 正常动态帧不付这个开销。
+            if (isStatic) {
+                uint64_t sig = 0;
+                if (ComputeContentSignature(m_copyTexture.Get(), sig)) {
+                    if (m_hasContentSig && sig != m_contentSig) {
+                        // 画面变了: 不是静态, 需要编码
+                        isStatic = false;
+                    }
+                    m_contentSig = sig;
+                    m_hasContentSig = true;
+                }
+            }
+
             // 拷贝完成, 立刻释放 DXGI 帧: 让 DXGI 在后续编码期间继续采集。
             // 先释放对 DXGI 帧资源的引用 (API 要求), 再 ReleaseFrame。
             texture.Reset();
@@ -1164,6 +1253,12 @@ void DxgiCapture::Shutdown()
     ReleaseFrame();
     // 光标合成资源必须在设备销毁之前释放
     ReleaseCursorPipeline();
+    if (m_stagingTex != nullptr) {
+        m_stagingTex->Release();
+        m_stagingTex = nullptr;
+    }
+    m_hasContentSig = false;
+    m_contentSig = 0;
     m_copyTexture.Reset();
     m_copyW = 0;
     m_copyH = 0;

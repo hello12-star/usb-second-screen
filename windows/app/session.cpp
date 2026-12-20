@@ -838,7 +838,7 @@ int Session::run() {
         if (requestedFps > 0 && requestedFps != opts_.fps) {
             opts_.fps = requestedFps;
             targetFps_ = requestedFps;
-            lastEmitSlot_ = -1;  // 重置限速时间槽
+            nextEmitUs_ = 0;  // 重置节拍器 (按新周期重新对齐)
             pendingEncoderRebuild_.store(true);
         }
 
@@ -1004,42 +1004,37 @@ int Session::run() {
         // MediaCodec 解码 + 屏幕刷新锁在 60fps。多出的帧会在平板输入队列
         // 堆积并溢出 -> 丢 P 帧 -> H.265 参考链断裂 -> 持续花屏。
         //
-        // ===== 为什么用"目标时刻表"而不是"距上次发送的间隔" =====
-        // 帧从 120Hz 屏过来, 间隔是 8.3ms (离散到达)。若用"距上次实际发送
-        // 不足 16.6ms 就丢", 会产生混叠:
-        //     t=0    accept (lastSent=5.2 因为编码耗时)
-        //     t=8.3  3.1 < 16.6 丢
-        //     t=16.6 11.4 < 16.6 丢
-        //     t=24.9 19.7 >= 16.6 accept  ← 每 3 帧才收 1 帧 = 40fps
-        // 实测正是如此 (目标 60 实测 34-40)。
+        // ===== 节拍器: 绝对截止时刻 (nextEmitUs_) =====
+        // 只在地板时刻之前等待, 绝不丢帧; 每帧码流按固定周期推进截止时刻。
         //
-        // 现在改为维护"下一帧应发时刻" nextDueUs_, 按固定步长推进:
-        //     t=0    >= 0    accept, nextDue=16.6
-        //     t=8.3  < 16.6  丢
-        //     t=16.6 >= 16.6 accept, nextDue=33.2   ← 每 2 帧收 1 帧 = 60fps ✓
-        // 时刻表不会因编码耗时累积漂移, 因此稳定输出目标帧率。
-        // ---- 帧率上限保护: 时间槽方案 ----
+        // 为什么不能用「距上次发送间隔」或「按发送完成时刻推进」:
+        //   发送完成时刻含编码耗时 (5~11ms), nextDue 会被不断后推, 实际间隔
+        //   变成 16.6+5.5=22ms (45fps) —— 实测正是卡在 40~50 的老问题。
         //
-        // 平板端解码 + 屏幕刷新锁在 60fps。采集层在 120Hz 虚拟屏上能跑 86fps,
-        // 多出的帧会导致平板输入队列溢出, 丢 P 帧 -> H.265 参考链断裂 -> 花屏。
+        // 为什么不能「落后 > 1 周期就重置基准」(上一版写法):
+        //   编码+发送耗时本身就在周期里, 源稍有抖动下一帧的 now 就会超过
+        //   nextEmit+interval -> 每帧重置 -> 有效周期 = interval + 编码耗时
+        //   (11.1+10 = 21ms ≈ 48fps), 90fps 目标实测掉到 48~62。改为落后
+        //   <= 2 周期时保持原节拍, 把误差交给下一帧的等待吸收 (不丢帧、不累积);
+        //   超过 2 周期 (长暂停/卡顿) 才重新对齐, 避免追赶补帧挤爆平板队列。
         //
-        // ===== 为什么不能用"距上次发送间隔"或"发送完成时刻推进" =====
-        // 若用 nextDue = 发送完成时刻 + 16.6ms, 而发送完成时刻含编码耗时 (5.5ms),
-        // nextDue 会被不断后推, 实际间隔变成 16.6 + 5.5 = 22ms (45fps) 甚至更多,
-        // 实测卡在 35-40fps。
-        //
-        // ===== 时间槽: 每 16.6ms 一个固定槽, 每槽只发一帧 =====
-        // slot = nowUs / interval, 与编码耗时/采集抖动完全无关,
-        // 稳定输出 targetFps, 且不产生突发。
+        // 说明: 90fps 时的真正上限是「单线程采集+编码」的吞吐: 有效帧率
+        //   ≈ 1/(源帧间隔 + 编码耗时)。编码 10ms + 源 10ms -> ~50~65fps;
+        //   编码 4~5ms -> 90fps 可达。要再宽裕需把采集与编码拆线程流水线。
         {
-            const int64_t minIntervalUs = 1000000LL / static_cast<int64_t>(targetFps_);
-            const int64_t slot = nowUs() / minIntervalUs;
-            if (slot == lastEmitSlot_) {
-                capture_.ReleaseFrame();
-                ++statsRateLimited_;
-                continue;
+            const int64_t minIntervalUs =
+                std::max<int64_t>(1, 1000000LL / static_cast<int64_t>(targetFps_));
+            const int64_t nowForPace = nowUs();
+            if (nextEmitUs_ == 0 || nowForPace > nextEmitUs_ + 2 * minIntervalUs) {
+                nextEmitUs_ = nowForPace;
             }
-            lastEmitSlot_ = slot;
+            if (nextEmitUs_ > nowForPace) {
+                const int64_t waitUs = nextEmitUs_ - nowForPace;
+                std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
+                profPaceWaitUs_ += waitUs;
+                ++profPaceWaitCount_;
+            }
+            nextEmitUs_ += minIntervalUs;
         }
 
         // ---- 编码 ----
@@ -1159,11 +1154,12 @@ void Session::logStats(int64_t nowUsValue) {
         const double encAvg = profEncodeCount_ ? (profEncodeUs_ / 1000.0 / profEncodeCount_) : 0.0;
         const double sndAvg = profSendCount_ ? (profSendUs_ / 1000.0 / profSendCount_) : 0.0;
         LogInfo("  耗时: 采集等待 %.1fms(n=%llu), 编码 %.2fms(n=%llu), 发送 %.2fms(n=%llu), "
-                "上层限速丢帧 %llu",
+                "节拍等待 %.2fms(n=%llu)",
                 acqAvg, static_cast<unsigned long long>(profAcquireCount_), encAvg,
                 static_cast<unsigned long long>(profEncodeCount_), sndAvg,
                 static_cast<unsigned long long>(profSendCount_),
-                static_cast<unsigned long long>(statsRateLimited_));
+                profPaceWaitCount_ ? (profPaceWaitUs_ / 1000.0 / profPaceWaitCount_) : 0.0,
+                static_cast<unsigned long long>(profPaceWaitCount_));
     }
     // ---- 端到端延迟估计 (A6): PC 段(编码+发送) + 链路(RTT/2) + Android 段(渲染) ----
     // 三段来自不同时钟域, 只能分段测量求和; P95 用 Android 段的 P95 近似。
@@ -1188,6 +1184,8 @@ void Session::logStats(int64_t nowUsValue) {
     profEncodeCount_ = 0;
     profSendUs_ = 0;
     profSendCount_ = 0;
+    profPaceWaitUs_ = 0;
+    profPaceWaitCount_ = 0;
 
     statsFrames_ = 0;
     statsSkipped_ = 0;

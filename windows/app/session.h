@@ -280,9 +280,14 @@ private:
     // ---- 帧率上限保护 (见主循环注释) ----
     // 采集层在 120Hz 屏上可跑 86fps, 但平板解码+刷新锁在 60fps,
     // 多出的帧会导致平板输入队列溢出, 丢 P 帧 -> H.265 参考链断裂 -> 花屏。
+    //
+    // 节拍器改为「绝对截止时刻」: 下一帧最早在 nextEmitUs_ 发出, 每次 +interval,
+    // 不随编码/发送耗时漂移。与旧的「时间槽取整」相比, 绝不会因为一帧略早
+    // 落入上一个槽就整槽丢掉 (旧方案实测 40-50fps)。
     uint32_t targetFps_ = 60;        // 目标帧率 (来自 --fps)
-    int64_t lastEmitSlot_ = -1;      // 上一帧所在的时间槽 (slot = nowUs/interval)
-    uint64_t statsRateLimited_ = 0;  // 被帧率上限丢弃的帧数 (诊断)
+    int64_t nextEmitUs_ = 0;         // 下一帧最早发出时刻 (0 = 尚未开始)
+    int64_t profPaceWaitUs_ = 0;     // 节拍器等待累计 (us, 诊断)
+    uint64_t profPaceWaitCount_ = 0; // 节拍器等待次数 (诊断)
 
     // ---- 分段耗时剖析 (定位帧率瓶颈; 仅主线程写) ----
     int64_t profAcquireUs_ = 0;      // 采集等待累计 (us)
