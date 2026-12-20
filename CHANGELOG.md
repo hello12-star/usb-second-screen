@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [v0.5.2] - 2026-12-20
 
 ### Fixed
 - **60 fps frame-rate floor**: the PC-side rate limiter (a wall-clock "time slot" bucketing check that dropped any frame landing in an already-used 16.6 ms bucket) was replaced with an absolute-deadline pacer (`nextEmitUs_`). The bucket check dropped a whole slot whenever a frame arrived a few microseconds early, and the pattern drifted every 3–4 frames, capping real output at 40–50 fps even though encoding could sustain 100+ fps. Frames are now never dropped; they wait for the next deadline and the schedule advances by a fixed `1e6/targetFps`.
